@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="LauncherTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101622</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:colorAccent">#FFD7E1</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+    <style name="SidePanelDialog" parent="@android:style/Theme.Material.Dialog">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowAnimationStyle">@style/SidePanelAnimation</item>
+        <item name="android:backgroundDimAmount">0.48</item>
+    </style>
+    <style name="SidePanelAnimation">
+        <item name="android:windowEnterAnimation">@anim/panel_enter</item>
+        <item name="android:windowExitAnimation">@anim/panel_exit</item>
+    </style>
+</resources>

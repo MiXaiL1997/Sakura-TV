@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Сакура</string>
+    <string name="home_service_name">Сакура — кнопка Home</string>
+    <string name="home_service_description">Открывает «Сакуру» при появлении штатного домашнего экрана Android TV.</string>
+    <string name="all_apps">Все приложения</string>
+    <string name="favorites">Избранное</string>
+    <string name="favorite_empty">Откройте «Все приложения» и удерживайте OK на нужном приложении.</string>
+    <string name="app_menu_hint">Удерживайте OK, чтобы открыть меню приложения</string>
+    <string name="app_filter">Фильтр</string>
+    <string name="tv_only">Только ТВ-приложения</string>
+    <string name="tv_and_mobile">ТВ и мобильные приложения</string>
+    <string name="open_app">Запустить</string>
+    <string name="add_favorite">Добавить в избранное</string>
+    <string name="remove_favorite">Убрать из избранного</string>
+    <string name="move_favorite_hint">Удерживайте OK, чтобы переместить плитку</string>
+    <string name="moving_favorite_hint">Стрелки — переместить · OK — сохранить · Назад — отменить</string>
+    <string name="one_favorite">Добавьте ещё одно приложение, чтобы менять порядок</string>
+    <string name="app_info">Сведения о приложении</string>
+    <string name="uninstall_app">Удалить приложение</string>
+    <string name="app_action_error">Действие недоступно для «%1$s»</string>
+    <string name="back_hint">Назад — на главный экран</string>
+    <string name="loading">Загрузка приложений…</string>
+    <string name="no_apps">Доступных приложений пока нет</string>
+    <string name="added">«%1$s» добавлено в избранное</string>
+    <string name="removed">«%1$s» убрано из избранного</string>
+    <string name="launch_error">Не удалось открыть «%1$s»</string>
+    <string name="favorite_accessibility">%1$s, в избранном</string>
+</resources>
