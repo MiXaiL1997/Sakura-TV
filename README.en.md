@@ -6,7 +6,7 @@ Sakura TV is a minimalist launcher for Android TV. Pin your favorite apps and re
 
 **Version 0.1 · Android TV 7.0+**
 
-[Installation](#install-on-android-tv) · [Changelog (Russian)](CHANGELOG.md)
+[Installation](#install-on-android-tv) · [Changelog](CHANGELOG.en.md)
 
 ## Screenshots
 
