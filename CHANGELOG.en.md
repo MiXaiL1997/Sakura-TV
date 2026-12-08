@@ -1,6 +1,16 @@
-# New release 0.1
+# New release 0.2
 
 [Русский](CHANGELOG.md) · **English**
+
+- The home screen has a top bar with four icon-only buttons. From right to left, they open the app catalog, system settings, notifications, and network settings. The Favorites heading has been removed.
+- The network icon shows Wi-Fi, Ethernet, or whether internet access is unavailable. Press OK to open Android's network settings.
+- The bell opens a side panel with Android notifications. After notification access is granted, the list updates as notifications appear or are removed. Press OK to open the selected notification's action.
+- The app catalog scrolls smoothly up or down when you navigate beyond the visible rows.
+- The accessibility service for the Home button is now called **Sakura TV**.
+
+The minimum supported version is **Android TV 7.0 (API 24)**. [Installation guide](README.en.md#install-on-android-tv).
+
+## 0.1
 
 The first public release of Sakura TV, a minimalist launcher for Android TV.
 

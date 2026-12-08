@@ -1,11 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Сакура</string>
-    <string name="home_service_name">Сакура — кнопка Home</string>
+    <string name="home_service_name">Sakura TV</string>
     <string name="home_service_description">Открывает «Сакуру» при появлении штатного домашнего экрана Android TV.</string>
     <string name="all_apps">Все приложения</string>
-    <string name="favorites">Избранное</string>
-    <string name="favorite_empty">Откройте «Все приложения» и удерживайте OK на нужном приложении.</string>
+    <string name="notifications">Уведомления</string>
+    <string name="system_settings">Системные настройки</string>
+    <string name="system_settings_unavailable">Не удалось открыть системные настройки</string>
+    <string name="network_settings">Настройки сети</string>
+    <string name="network_settings_status">Настройки сети. %1$s</string>
+    <string name="network_settings_unavailable">Не удалось открыть настройки сети</string>
+    <string name="notification_service_name">Сакура — уведомления</string>
+    <string name="notification_access">Открыть настройки доступа к уведомлениям</string>
+    <string name="notification_access_message">Чтобы увидеть уведомления Android, разрешите «Сакуре» доступ к ним в системных настройках.</string>
+    <string name="notification_access_unavailable">На этой прошивке экран доступа к уведомлениям недоступен.</string>
+    <string name="notifications_connecting">Подключение к уведомлениям Android…</string>
+    <string name="notifications_empty">Сейчас нет уведомлений</string>
+    <string name="notification_open_error">Не удалось открыть уведомление</string>
+    <string name="network_wifi">Интернет через Wi-Fi</string>
+    <string name="network_ethernet">Интернет через Ethernet</string>
+    <string name="network_offline">Нет доступа к интернету</string>
+    <string name="network_connected">Есть доступ к интернету</string>
+    <string name="favorite_empty">Откройте значок сетки и удерживайте OK на нужном приложении.</string>
     <string name="app_menu_hint">Удерживайте OK, чтобы открыть меню приложения</string>
     <string name="app_filter">Фильтр</string>
     <string name="tv_only">Только ТВ-приложения</string>

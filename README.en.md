@@ -4,7 +4,7 @@
 
 Sakura TV is a minimalist launcher for Android TV. Pin your favorite apps and rearrange them with your remote. Find your other apps in the app catalog, which shows TV apps by default.
 
-**Version 0.1 · Android TV 7.0+**
+**Version 0.2 · Android TV 7.0+**
 
 [Installation](#install-on-android-tv) · [Changelog](CHANGELOG.en.md)
 
@@ -14,22 +14,23 @@ Sakura TV is a minimalist launcher for Android TV. Pin your favorite apps and re
 |---|---|
 | ![Favorites over a cherry blossom wallpaper](docs/screenshots/home.jpg) | ![App grid and filter button](docs/screenshots/catalog.jpg) |
 
-The screenshots show a set of demo apps.
+The screenshots show demo apps in version 0.1.
 
 ## Features
 
 - Five favorite app tiles per row, with vertical scrolling and reordering from the remote.
 - A side menu to launch apps, manage favorites, open Android's app info screen, or request an uninstall.
 - A soft focus highlight, animated transitions, and cherry blossom wallpaper.
+- A top bar for apps, Android TV settings, notifications, and network status. The app catalog scrolls smoothly as you navigate to rows outside the view.
 - Offline operation and Home button support on compatible firmware.
 
 ## Android TV compatibility
 
-**Sakura TV 0.1 requires Android TV 7.0 (API 24) or later.** Android TV 6.0 and older will reject the APK.
+**Sakura TV 0.2 requires Android TV 7.0 (API 24) or later.** Android TV 6.0 and older will reject the APK.
 
 | Android TV version | Installation and Home button setup |
 |---|---|
-| 6.0 and older | Version 0.1 requires Android TV 7.0 or later. |
+| 6.0 and older | Version 0.2 requires Android TV 7.0 or later. |
 | 7.0–7.1 | Install the APK from a file if your firmware allows installation from unknown sources, or use ADB from a computer. |
 | 8–12 | To install from a file, allow the app that opens the APK to install unknown apps. ADB installation depends on the debugging options available on your device. |
 | 13 | Installing from a file may block the accessibility service from being enabled. Use ADB if you plan to use the service for the Home button. Google released Android 13 for TV as a developer release. |
@@ -46,7 +47,7 @@ The **Home** button also depends on your device's firmware. It works if Android 
 
 ### Prepare your TV or TV box
 
-Download `Sakura-TV-0.1.apk` from the [GitHub release](https://github.com/MiXaiL1997/Sakura-TV/releases/tag/v0.1) or [build it from source](#build-from-source). On your TV or TV box, go to **Settings → System → About** and select **Build number** seven times. Menu labels vary by firmware. For example, **System** may be called **Device Preferences**. Debugging options will appear under **Developer options**.
+Use `Sakura-TV-0.2.apk` or [build it from source](#build-from-source). Published builds are available in [GitHub Releases](https://github.com/MiXaiL1997/Sakura-TV/releases). On your TV or TV box, go to **Settings → System → About** and select **Build number** seven times. Menu labels vary by firmware. For example, **System** may be called **Device Preferences**. Debugging options will appear under **Developer options**.
 
 ### Install with ADB TV without a computer
 
@@ -55,7 +56,7 @@ ADB TV runs directly on devices with **Android TV 8 or later** and connects to t
 1. Install **ADB TV: App Manager** on your TV or TV box. [ADB TV on Google Play](https://play.google.com/store/apps/details?id=com.cybercat.adbappcontrol.tv).
 2. Open **ADB TV**, select **Connect**, and follow the prompts. If asked, enable the debugging option specified by ADB TV under **Developer options** and approve the connection on the TV.
 3. In ADB TV, open **Install** and choose the option to install from another device on the network. Connect your phone to the same local network, open the address shown on the TV in your phone's browser, and enter the displayed code if prompted.
-4. In your phone's browser, select `Sakura-TV-0.1.apk` and choose **Install**. Wait for ADB TV to confirm installation, then follow the Home button setup below.
+4. In your phone's browser, select `Sakura-TV-0.2.apk` and choose **Install**. Wait for ADB TV to confirm installation, then follow the Home button setup below.
 
 ### Install with ADB from a computer
 
@@ -76,20 +77,20 @@ ADB TV runs directly on devices with **Android TV 8 or later** and connects to t
 4. Install the APK and wait for `Success`. Replace `DEVICE` with the value in the first column of `adb devices`. For a network connection, this is usually the address and port. Use the full path to the APK if it is in a different folder.
 
    ```text
-   adb -s "DEVICE" install -r "build/Sakura-TV-0.1.apk"
+   adb -s "DEVICE" install -r "build/Sakura-TV-0.2.apk"
    ```
 
 ### Set up the Home button
 
 After installation, open Sakura TV from the app list. Select it as your default home app if your device offers that setting. The app appears as **Сакура** on your TV.
 
-If **Home** still opens Android TV Home, go to **Settings → Accessibility → Сакура — кнопка Home**, enable the service, and confirm the prompt. The service is included in the APK and responds when the system opens `com.google.android.tvlauncher/.MainActivity`. On devices with a different system launcher, Home button behavior depends on the default home app setting.
+If **Home** still opens Android TV Home, go to **Settings → Accessibility → Sakura TV**, enable the service, and confirm the prompt. The service is included in the APK and responds when the system opens `com.google.android.tvlauncher/.MainActivity`. On devices with a different system launcher, Home button behavior depends on the default home app setting.
 
 Open another app and press **Home** on the remote to test. To return to the original home screen, disable the service and select your previous home app again if needed.
 
 ### Update
 
-Install the new APK over the current version using ADB TV or `adb install -r`. If both APKs are signed with the same key, the update preserves your favorites and settings. After updating, check that **Сакура — кнопка Home** is still enabled.
+Install the new APK over the current version using ADB TV or `adb install -r`. If both APKs are signed with the same key, the update preserves your favorites and settings. After updating, check that the **Sakura TV** accessibility service is still enabled.
 
 If the service toggle is still blocked after an ADB update and you originally installed Sakura TV through a file manager, you may need to uninstall it and reinstall through ADB. Uninstalling removes your favorites and settings.
 
@@ -97,11 +98,13 @@ If the service toggle is still blocked after an ADB update and you originally in
 
 | Button | Action |
 |---|---|
-| Arrow keys | Move between tiles |
-| OK | Launch the selected app or open the app catalog |
+| Arrow keys | Move between tiles and top bar buttons |
+| OK | Launch the selected app or open the selected screen |
 | Hold OK on a favorite | Move the tile |
 | Hold OK in the catalog | Open the app menu |
 | Back | Return from the catalog to the home screen |
+
+From right to left, the top bar shows the app catalog, system settings, notifications, and network status. Press OK on the network icon to open Android's connection settings. To see Android notifications, open the bell and grant notification access to the service labeled **Сакура — уведомления**.
 
 To pin an app, hold OK on its tile in the catalog and choose **Добавить в избранное** (Add to favorites). The home screen displays five tiles per row and up to three rows at a time, depending on the screen size. A slim scrollbar appears on the right when the list scrolls.
 
@@ -127,7 +130,7 @@ If the SDK is installed in a custom location, pass the directories containing `a
 
 On the first build, the script creates a local signing key at `.signing/sakura-local.jks` and prompts for a password of at least six characters. For automated builds, supply the password via the `SAKURA_SIGNING_PASSWORD` environment variable. Keep the key and password outside the repository. Sign updates with the same key so they can be installed over the existing version while preserving user data.
 
-The signed release APK is written to `build/Sakura-TV-0.1.apk`.
+The signed release APK is written to `build/Sakura-TV-0.2.apk`.
 
 ## Wallpaper
 
