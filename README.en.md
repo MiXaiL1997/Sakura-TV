@@ -6,15 +6,15 @@ Sakura TV is a minimalist launcher for Android TV. Pin your favorite apps and re
 
 **Version 0.2 · Android TV 7.0+**
 
-[Installation](#install-on-android-tv) · [Changelog](CHANGELOG.en.md)
+[Download the 0.2 APK](https://github.com/MiXaiL1997/Sakura-TV/releases/download/v0.2/Sakura-TV-0.2.apk) · [Installation](#install-on-android-tv) · [Changelog](CHANGELOG.en.md)
 
 ## Screenshots
 
 | Home screen | App catalog |
 |---|---|
-| ![Favorites over a cherry blossom wallpaper](docs/screenshots/home.jpg) | ![App grid and filter button](docs/screenshots/catalog.jpg) |
+| ![Top bar and favorites over cherry blossom wallpaper](docs/screenshots/home.jpg) | ![App catalog with its TV filter and scrollbar](docs/screenshots/catalog.jpg) |
 
-The screenshots show demo apps in version 0.1.
+The screenshots show demo apps in version 0.2.
 
 ## Features
 
@@ -47,7 +47,7 @@ The **Home** button also depends on your device's firmware. It works if Android 
 
 ### Prepare your TV or TV box
 
-Use `Sakura-TV-0.2.apk` or [build it from source](#build-from-source). Published builds are available in [GitHub Releases](https://github.com/MiXaiL1997/Sakura-TV/releases). On your TV or TV box, go to **Settings → System → About** and select **Build number** seven times. Menu labels vary by firmware. For example, **System** may be called **Device Preferences**. Debugging options will appear under **Developer options**.
+Download `Sakura-TV-0.2.apk` from the [0.2 release](https://github.com/MiXaiL1997/Sakura-TV/releases/tag/v0.2) or [build it from source](#build-from-source). On your TV or TV box, go to **Settings → System → About** and select **Build number** seven times. Menu labels vary by firmware. For example, **System** may be called **Device Preferences**. Debugging options will appear under **Developer options**.
 
 ### Install with ADB TV without a computer
 

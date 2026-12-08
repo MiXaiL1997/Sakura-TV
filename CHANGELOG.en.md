@@ -8,7 +8,7 @@
 - The app catalog scrolls smoothly up or down when you navigate beyond the visible rows.
 - The accessibility service for the Home button is now called **Sakura TV**.
 
-The minimum supported version is **Android TV 7.0 (API 24)**. [Installation guide](README.en.md#install-on-android-tv).
+The minimum supported version is **Android TV 7.0 (API 24)**. Updating the previous build with ADB, launching Sakura TV with the Home button, and displaying notifications after granting access were tested on Android TV 14. [Installation guide](README.en.md#install-on-android-tv).
 
 ## 0.1
 
