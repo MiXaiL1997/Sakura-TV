@@ -1,6 +1,16 @@
-# New release 0.2
+# New release 0.3
 
 [Русский](CHANGELOG.md) · **English**
+
+- Press Down from the favorites row to open the catalog. Favorites move onto the panel at the top, and the other apps appear from below. Press Back to return to the home screen.
+- Pin up to five favorites. On first launch, **Добавить в избранное** (Add to favorites) opens a list where you can select your first app. Upgrading from 0.2 displays the first five saved favorites in their original order.
+- Hold OK to open an app's side menu in either the favorites row or the catalog. Choose **Изменить порядок** (Reorder) on a favorite. Arrows next to the tile indicate which way it can move.
+- When you pin or unpin an app, its tile moves smoothly between the catalog and the favorites row, and nearby tiles slide into position. A focused tile scales up smoothly and holds its size until focus moves.
+- The home screen has a clock at the upper left and a shared panel at the upper right for network status, notifications, and system settings.
+
+The minimum supported version is **Android TV 7.0 (API 24)**. The in-place update from 0.2 using ADB was tested on Android TV 14. [Installation guide](README.en.md#install-on-android-tv).
+
+## 0.2
 
 - The home screen has a top bar with four icon-only buttons. From right to left, they open the app catalog, system settings, notifications, and network settings. The Favorites heading has been removed.
 - The network icon shows Wi-Fi, Ethernet, or whether internet access is unavailable. Press OK to open Android's network settings.
