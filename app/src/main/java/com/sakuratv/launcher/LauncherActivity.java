@@ -60,6 +60,7 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.TextClock;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
@@ -77,11 +78,13 @@ public final class LauncherActivity extends Activity {
     private static final String HOME_SETTINGS = "settings";
     private static final String HOME_NETWORK = "network";
     private static final int TOOLBAR_ICON_SIZE = 44;
+    private static final int HOME_CONTROL_HEIGHT = 48;
+    private static final int CATALOG_TRANSITION_MS = 460;
+    private static final int FAVORITE_FLIGHT_MS = 360;
     private static final int TEXT_COLOR = 0xfffcf5f8;
     private static final int MUTED_COLOR = 0xffd0c8d3;
     private static final int ACCENT = 0xffffc8d9;
     private static final float FOCUSED_SCALE = 1.045f;
-    private static final float PULSE_SCALE = 1.068f;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
@@ -115,23 +118,31 @@ public final class LauncherActivity extends Activity {
     };
 
     private FrameLayout content;
-    private View shade;
+    private LinearLayout homeDock;
     private FrameLayout catalogPanel;
+    private View catalogBackdrop;
+    private LinearLayout catalogHeader;
+    private LinearLayout catalogBody;
+    private LinearLayout catalogTray;
+    private ValueAnimator catalogTransition;
+    private float catalogProgress;
+    private Tile flyingFavorite;
+    private Tile favoriteLanding;
+    private boolean changingFavorite;
     private CatalogGrid grid;
-    private ScrollView favoriteScroll;
-    private ImageButton appsButton;
     private ImageButton notificationsButton;
     private ImageButton settingsButton;
     private ImageButton networkButton;
     private ConnectivityManager connectivity;
-    private TextView favoriteHint;
     private Dialog activeDialog;
     private SharedPreferences preferences;
     private Favorites favorites;
     private List<AppCatalog.App> apps = Collections.emptyList();
     private boolean appsLoaded;
     private boolean gridOpen;
+    private boolean openingCatalog;
     private boolean closingCatalog;
+    private boolean selectingFavorite;
     private boolean showMobileApps;
     private String homeFocusId;
     private String gridFocusId;
@@ -140,7 +151,6 @@ public final class LauncherActivity extends Activity {
     private int gap;
     private int cardWidth;
     private int cardHeight;
-    private int homeRows;
     private int pressedKey = KeyEvent.KEYCODE_UNKNOWN;
     private AppCatalog.App pressedApp;
     private boolean longPressHandled;
@@ -155,6 +165,7 @@ public final class LauncherActivity extends Activity {
         showMobileApps = preferences.getBoolean(SHOW_MOBILE_APPS, false);
         if (state != null) {
             gridOpen = state.getBoolean("grid");
+            selectingFavorite = gridOpen && state.getBoolean("selectingFavorite");
             homeFocusId = state.getString("homeFocus");
             gridFocusId = state.getString("gridFocus");
         }
@@ -162,7 +173,9 @@ public final class LauncherActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xff101622);
         root.addView(createWallpaper(), fillFrame());
-        shade = new View(this);
+        View shade = new View(this);
+        shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {0x220a1220, 0x080a1220, 0x980b101b}));
         root.addView(shade, fillFrame());
         content = new FrameLayout(this);
         content.setClipChildren(false);
@@ -223,7 +236,8 @@ public final class LauncherActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (activeDialog != null) activeDialog.dismiss();
-        if (catalogPanel != null) catalogPanel.animate().cancel();
+        clearFavoriteFlight();
+        cancelCatalogTransition();
         unregisterReceiver(packageChanges);
         loader.shutdownNow();
         handler.removeCallbacksAndMessages(null);
@@ -239,6 +253,7 @@ public final class LauncherActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean("grid", gridOpen);
+        state.putBoolean("selectingFavorite", selectingFavorite);
         state.putString("homeFocus", homeFocusId);
         state.putString("gridFocus", gridFocusId);
     }
@@ -247,8 +262,8 @@ public final class LauncherActivity extends Activity {
         super.onNewIntent(intent);
         if (intent.hasCategory(Intent.CATEGORY_HOME)) {
             if (activeDialog != null) activeDialog.dismiss();
+            if (moving != null) finishMove(false);
             if (gridOpen) closeCatalog();
-            else if (moving != null) finishMove(false);
         }
     }
 
@@ -256,14 +271,14 @@ public final class LauncherActivity extends Activity {
         if (moving != null) {
             finishMove(false);
         } else if (gridOpen) {
-            homeFocusId = null;
             closeCatalog();
         }
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int key = event.getKeyCode();
-        if (closingCatalog && (isOkKey(key)
+        if ((openingCatalog || closingCatalog || changingFavorite)
+                && (isOkKey(key)
                 || (key >= KeyEvent.KEYCODE_DPAD_UP && key <= KeyEvent.KEYCODE_DPAD_RIGHT))) {
             return true;
         }
@@ -292,18 +307,18 @@ public final class LauncherActivity extends Activity {
             clearPress();
             pressedApp = selected;
             pressedKey = key;
-            handler.postDelayed(held, ViewConfiguration.getLongPressTimeout());
+            if (!selectingFavorite) handler.postDelayed(held, ViewConfiguration.getLongPressTimeout());
             return true;
         }
         if (pressedKey != key) return super.dispatchKeyEvent(event);
 
-        if (event.getAction() == KeyEvent.ACTION_DOWN && event.isLongPress()) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.isLongPress() && !selectingFavorite) {
             performHeldAction();
         } else if (event.getAction() == KeyEvent.ACTION_UP) {
             AppCatalog.App app = pressedApp;
             boolean launch = !longPressHandled && !event.isCanceled() && app.equals(focusedApp());
             clearPress();
-            if (launch) launchApp(app);
+            if (launch) activateApp(app);
         }
         return true;
     }
@@ -322,8 +337,8 @@ public final class LauncherActivity extends Activity {
     private void performHeldAction() {
         if (!longPressHandled && pressedApp != null && pressedApp.equals(focusedApp())) {
             longPressHandled = true;
-            if (gridOpen) showAppMenu(pressedApp, pressedKey);
-            else startMove(pressedApp);
+            boolean inFavorites = getCurrentFocus() == favoriteTiles.get(pressedApp.id());
+            showAppMenu(pressedApp, inFavorites, pressedKey);
         }
     }
 
@@ -337,11 +352,10 @@ public final class LauncherActivity extends Activity {
         Tile tile = favoriteTiles.get(app.id());
         int position = pinned.indexOf(app);
         if (tile == null || position < 0) return;
-        homeFocusId = app.id();
-        moving = new FavoriteMove(pinned, position, tile.getScaleX());
+        rememberFavoriteFocus(app.id());
+        moving = new FavoriteMove(pinned, position, animationsEnabled() ? FOCUSED_SCALE : 1f);
         moveConfirmPressed = false;
-        setHomeActionsEnabled(false);
-        favoriteHint.setText(R.string.moving_favorite_hint);
+        if (!gridOpen) setHomeActionsEnabled(false);
         tile.requestFocus();
         tile.showMoveGuides(moving);
     }
@@ -349,36 +363,24 @@ public final class LauncherActivity extends Activity {
     private void stepMove(int key) {
         int nextPosition = moving.destination(key);
         if (nextPosition == moving.position) return;
-        Map<String, int[]> previousPositions = new HashMap<>();
-        int previousScroll = favoriteScroll.getScrollY();
-        if (animationsEnabled()) {
-            for (Map.Entry<String, Tile> entry : favoriteTiles.entrySet()) {
-                if (!entry.getValue().isLaidOut()) continue;
-                int[] location = new int[2];
-                entry.getValue().getLocationOnScreen(location);
-                previousPositions.put(entry.getKey(), location);
-            }
-        }
+        Map<String, int[]> previousPositions = animationsEnabled()
+                ? tilePositions(favoriteTiles) : Collections.emptyMap();
         AppCatalog.App app = moving.order.remove(moving.position);
         moving.order.add(nextPosition, app);
         moving.position = nextPosition;
-        homeFocusId = app.id();
+        rememberFavoriteFocus(app.id());
         renderScreen();
-        animateMovedTiles(app.id(), previousScroll, previousPositions);
+        if (!previousPositions.isEmpty()) animateMovedTiles(app.id(), previousPositions);
     }
 
-    private void animateMovedTiles(String appId, int scrollY, Map<String, int[]> previousPositions) {
-        ScrollView viewport = favoriteScroll;
-        ViewTreeObserver observer = viewport.getViewTreeObserver();
+    private void animateMovedTiles(String appId, Map<String, int[]> previousPositions) {
+        Tile selected = favoriteTiles.get(appId);
+        ViewTreeObserver observer = content.getViewTreeObserver();
         observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
-                ViewTreeObserver liveObserver = observer.isAlive() ? observer : viewport.getViewTreeObserver();
+                ViewTreeObserver liveObserver = observer.isAlive() ? observer : content.getViewTreeObserver();
                 liveObserver.removeOnPreDrawListener(this);
-                if (favoriteScroll != viewport) return true;
-                viewport.scrollTo(0, scrollY);
-                Tile selected = favoriteTiles.get(appId);
-                selected.requestRectangleOnScreen(new Rect(0, 0,
-                        selected.getWidth(), selected.getHeight()), true);
+                if (favoriteTiles.get(appId) != selected) return true;
                 for (Map.Entry<String, int[]> entry : previousPositions.entrySet()) {
                     Tile tile = favoriteTiles.get(entry.getKey());
                     if (tile != null) tile.animateFrom(entry.getValue());
@@ -394,6 +396,11 @@ public final class LauncherActivity extends Activity {
         moveConfirmPressed = false;
         clearPress();
         renderScreen();
+    }
+
+    private void rememberFavoriteFocus(String appId) {
+        if (gridOpen) gridFocusId = appId;
+        else homeFocusId = appId;
     }
 
     private void clearPress() {
@@ -447,63 +454,96 @@ public final class LauncherActivity extends Activity {
         gap = Math.min(dp(16), Math.round(width * 0.017f));
         cardWidth = (width - 2 * inset - (COLUMNS - 1) * gap) / COLUMNS;
         cardHeight = Math.min(Math.round(cardWidth * 0.59f), Math.round(height * 0.22f));
-        homeRows = Math.max(1, Math.min(3, (Math.round(height * 0.60f) + gap) / (cardHeight + gap)));
     }
 
     private void renderScreen() {
+        renderScreen(-1);
+    }
+
+    private void renderScreen(int catalogColumn) {
         if (cardWidth <= 0) return;
-        if (catalogPanel != null) catalogPanel.animate().cancel();
-        catalogPanel = null;
+        clearFavoriteFlight();
+        cancelCatalogTransition();
+        clearCatalogViews();
+        openingCatalog = false;
         closingCatalog = false;
         content.removeAllViews();
-        grid = null;
+        homeDock = null;
         clearHomeViews();
-        if (gridOpen) showGrid();
-        else showHome();
+        if (gridOpen) {
+            catalogProgress = 1f;
+            showGrid(catalogColumn);
+        } else {
+            showHome();
+        }
     }
 
     private void clearHomeViews() {
-        favoriteScroll = null;
-        appsButton = null;
         notificationsButton = null;
         settingsButton = null;
         networkButton = null;
-        favoriteHint = null;
         favoriteTiles.clear();
+    }
+
+    private void clearCatalogViews() {
+        catalogPanel = null;
+        catalogBackdrop = null;
+        catalogHeader = null;
+        catalogBody = null;
+        catalogTray = null;
+        grid = null;
     }
 
     private boolean animationsEnabled() {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.O || ValueAnimator.areAnimatorsEnabled();
     }
 
-    private void openCatalog() {
+    private void openCatalog(int column, boolean selectFavorite) {
+        openCatalog(column, selectFavorite, null);
+    }
+
+    private void openCatalog(int column, boolean selectFavorite, Runnable afterOpening) {
         if (gridOpen || closingCatalog) return;
         gridOpen = true;
+        selectingFavorite = selectFavorite;
+        clearPress();
         View home = content.getChildAt(0);
-        if (home == null || content.getHeight() == 0 || !animationsEnabled()) {
-            renderScreen();
+        if (home == null || homeDock == null || !animationsEnabled()) {
+            renderScreen(column);
             return;
         }
+        openingCatalog = true;
+        catalogProgress = 0f;
         home.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         if (home instanceof ViewGroup) {
             ((ViewGroup) home).setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         }
         clearHomeViews();
-        showGrid();
-        View panel = catalogPanel;
-        panel.setTranslationY(-content.getHeight());
-        slideCatalog(panel, true, () -> content.removeView(home));
+        showGrid(column);
+        catalogBackdrop.setAlpha(0f);
+        catalogHeader.setAlpha(0f);
+        catalogBody.setTranslationY(content.getHeight());
+        moveCatalog(home, true, () -> {
+            content.removeView(home);
+            homeDock = null;
+            openingCatalog = false;
+            if (afterOpening != null) afterOpening.run();
+        });
     }
 
     private void closeCatalog() {
+        clearFavoriteFlight();
         gridOpen = false;
+        selectingFavorite = false;
+        openingCatalog = false;
+        clearPress();
         FrameLayout panel = catalogPanel;
         if (panel == null || !animationsEnabled()) {
             renderScreen();
             return;
         }
         closingCatalog = true;
-        panel.animate().cancel();
+        cancelCatalogTransition();
         panel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         panel.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         if (grid != null) grid.cancelSelectionScroll();
@@ -511,32 +551,72 @@ public final class LauncherActivity extends Activity {
             if (content.getChildAt(i) != panel) content.removeViewAt(i);
         }
         grid = null;
-        showHome();
+        clearHomeViews();
+        View home = showHome();
+        home.setAlpha(1f - catalogProgress);
+        homeDock.setAlpha(0f);
         panel.bringToFront();
-        slideCatalog(panel, false, () -> {
-            if (catalogPanel != panel) return;
+        moveCatalog(home, false, () -> {
             content.removeView(panel);
-            catalogPanel = null;
+            homeDock.setAlpha(1f);
+            clearCatalogViews();
             closingCatalog = false;
         });
     }
 
-    private void slideCatalog(View panel, boolean opening, Runnable onFinished) {
+    private void moveCatalog(View home, boolean opening, Runnable onFinished) {
+        View panel = catalogPanel;
+        LinearLayout dock = homeDock;
         ViewTreeObserver observer = panel.getViewTreeObserver();
         observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
                 if (observer.isAlive()) observer.removeOnPreDrawListener(this);
                 else panel.getViewTreeObserver().removeOnPreDrawListener(this);
-                panel.postOnAnimation(() -> {
-                    if (gridOpen != opening || catalogPanel != panel) return;
-                    float destination = opening ? 0f : -content.getHeight();
-                    panel.animate().translationY(destination).setDuration(560)
-                            .setInterpolator(new AccelerateDecelerateInterpolator())
-                            .withEndAction(onFinished).start();
+                if (gridOpen != opening || catalogPanel != panel) return true;
+
+                int[] dockPosition = new int[2];
+                int[] favoritesPosition = new int[2];
+                View homeRow = dock.getChildAt(0);
+                homeRow.getLocationOnScreen(dockPosition);
+                catalogTray.getLocationOnScreen(favoritesPosition);
+                float distance = dockPosition[1] + homeRow.getPaddingTop()
+                        - favoritesPosition[1] - catalogTray.getPaddingTop() + catalogBody.getTranslationY();
+                dock.setAlpha(0f);
+                float destination = opening ? 1f : 0f;
+                boolean trayVisibleAtHome = homeRow.getBackground() != null;
+                applyCatalogProgress(catalogProgress, distance, home, trayVisibleAtHome);
+                ValueAnimator transition = ValueAnimator.ofFloat(catalogProgress, destination);
+                catalogTransition = transition;
+                transition.setDuration(Math.round(CATALOG_TRANSITION_MS * Math.abs(destination - catalogProgress)));
+                transition.setInterpolator(new AccelerateDecelerateInterpolator());
+                transition.addUpdateListener(animation ->
+                        applyCatalogProgress((float) animation.getAnimatedValue(), distance, home, trayVisibleAtHome));
+                transition.addListener(new AnimatorListenerAdapter() {
+                    @Override public void onAnimationEnd(Animator animation) {
+                        if (catalogTransition != animation) return;
+                        catalogTransition = null;
+                        onFinished.run();
+                    }
                 });
+                transition.start();
                 return true;
             }
         });
+    }
+
+    private void applyCatalogProgress(float progress, float distance, View home, boolean trayVisibleAtHome) {
+        catalogProgress = progress;
+        catalogBody.setTranslationY((1f - progress) * distance);
+        catalogBackdrop.setAlpha(progress);
+        catalogHeader.setAlpha(progress);
+        catalogTray.getBackground().setAlpha(trayVisibleAtHome ? 255 : Math.round(progress * 255f));
+        home.setAlpha(1f - progress);
+    }
+
+    private void cancelCatalogTransition() {
+        ValueAnimator transition = catalogTransition;
+        catalogTransition = null;
+        if (transition != null) transition.cancel();
     }
 
     private ImageView createWallpaper() {
@@ -547,50 +627,130 @@ public final class LauncherActivity extends Activity {
         return wallpaper;
     }
 
-    private void showHome() {
+    private View showHome() {
         String previousFocusId = homeFocusId;
-        shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0x220a1220, 0x080a1220, 0x980b101b}));
         FrameLayout home = new FrameLayout(this);
         home.setClipChildren(false);
         content.addView(home, fillFrame());
+        addHomeClock(home);
         addHomeToolbar(home);
 
         LinearLayout dock = new LinearLayout(this);
+        homeDock = dock;
         dock.setOrientation(LinearLayout.VERTICAL);
         dock.setClipChildren(false);
         FrameLayout.LayoutParams dockPosition = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
         dockPosition.setMarginStart(inset);
         dockPosition.setMarginEnd(inset);
-        dockPosition.bottomMargin = dp(27);
+        dockPosition.bottomMargin = dp(16);
         home.addView(dock, dockPosition);
 
         List<AppCatalog.App> pinned = moving == null ? favorites.available(installed) : moving.order;
-        int rows = Math.max(1, Math.min(homeRows, (pinned.size() + COLUMNS - 1) / COLUMNS));
-        int gridHeight = rows * cardHeight + (rows - 1) * gap;
-        LinearLayout.LayoutParams rowPosition = new LinearLayout.LayoutParams(-1, gridHeight);
-        if (pinned.isEmpty()) {
-            TextView empty = label(getString(appsLoaded ? R.string.favorite_empty : R.string.loading),
-                    17, MUTED_COLOR);
-            empty.setGravity(Gravity.CENTER_VERTICAL);
-            empty.setPadding(dp(20), 0, dp(20), 0);
-            empty.setBackground(surface(0x97141c2b, 0x37b8c5e0, 14));
-            dock.addView(empty, rowPosition);
-            focusHomeToolbar(previousFocusId);
-            return;
+        List<View> row = pinned.isEmpty()
+                ? Collections.singletonList(addEmptyFavoriteTile(addFavoriteTray(dock, 0)))
+                : addFavoriteRow(dock, pinned);
+        addCatalogArrow(dock);
+        View[] actions = {networkButton, notificationsButton, settingsButton};
+        for (int i = 0; i < actions.length; i++) {
+            View next = row.get(Math.max(0, row.size() - actions.length + i));
+            actions[i].setNextFocusDownId(next.getId());
+        }
+        for (int i = 0; i < row.size(); i++) {
+            int action = Math.max(0, i - row.size() + actions.length);
+            row.get(i).setNextFocusUpId(actions[action].getId());
         }
 
-        rowPosition.height += dp(4) * 2;
-        addFavoriteRows(dock, rowPosition, pinned, previousFocusId);
-        favoriteHint = addHint(dock,
-                moving == null ? R.string.move_favorite_hint : R.string.moving_favorite_hint);
+        View focus = favoriteTiles.get(previousFocusId);
+        if (HOME_NETWORK.equals(previousFocusId)) focus = networkButton;
+        else if (HOME_NOTIFICATIONS.equals(previousFocusId)) focus = notificationsButton;
+        else if (HOME_SETTINGS.equals(previousFocusId)) focus = settingsButton;
+        if (focus == null) focus = row.get(0);
+        focus.requestFocus();
+        return home;
+    }
+
+    private void addCatalogArrow(LinearLayout dock) {
+        ImageView arrow = new ImageView(this);
+        arrow.setImageResource(R.drawable.catalog_chevron);
+        arrow.setScaleType(ImageView.ScaleType.CENTER);
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(dp(54), dp(28));
+        position.gravity = Gravity.CENTER_HORIZONTAL;
+        position.topMargin = dp(12);
+        dock.addView(arrow, position);
+    }
+
+    private View addEmptyFavoriteTile(LinearLayout tray) {
+        boolean atHome = !gridOpen;
+        Button tile = new Button(this);
+        tile.setId(View.generateViewId());
+        tile.setText(selectingFavorite ? R.string.choose_first_favorite : R.string.add_first_favorite);
+        tile.setTextColor(TEXT_COLOR);
+        tile.setTextSize(15);
+        tile.setAllCaps(false);
+        tile.setMaxLines(2);
+        tile.setGravity(Gravity.CENTER);
+        tile.setPadding(dp(8), 0, dp(8), 0);
+        tile.setStateListAnimator(null);
+        tile.setBackground(interactiveBackground(14, 0xef282538, 0x799c87a6));
+        tile.setFocusable(true);
+        tile.setOnClickListener(v -> beginFavoriteSelection());
+        tile.setOnKeyListener((v, key, event) -> onFavoriteDown(event, 0));
+        tile.setOnFocusChangeListener((v, focused) -> {
+            if (atHome && focused) homeFocusId = null;
+        });
+        tray.addView(tile, new LinearLayout.LayoutParams(cardWidth, cardHeight));
+        return tile;
+    }
+
+    private void beginFavoriteSelection() {
+        if (!gridOpen) {
+            openCatalog(0, true);
+        } else if (!selectingFavorite) {
+            selectingFavorite = true;
+            renderScreen();
+        } else if (grid != null) {
+            grid.focusFirstRowColumn(0);
+        }
+    }
+
+    private void addHomeClock(FrameLayout home) {
+        TextClock clock = new TextClock(this);
+        clock.setTextColor(TEXT_COLOR);
+        clock.setTextSize(26);
+        clock.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        clock.setFontFeatureSettings("tnum");
+        clock.setIncludeFontPadding(false);
+        clock.setSingleLine(true);
+        clock.setGravity(Gravity.CENTER);
+        clock.setMinWidth(dp(106));
+        clock.setPadding(dp(16), 0, dp(16), 0);
+        clock.setFocusable(false);
+        clock.setBackground(homeControlBackground());
+
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-2, dp(HOME_CONTROL_HEIGHT),
+                Gravity.TOP | Gravity.LEFT);
+        position.leftMargin = inset;
+        position.topMargin = dp(24);
+        home.addView(clock, position);
+    }
+
+    private GradientDrawable homeControlBackground() {
+        GradientDrawable background = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[] {0xed24273a, 0xeb111522});
+        background.setCornerRadius(dp(15));
+        background.setStroke(dp(1), 0x45d4bcd8);
+        return background;
     }
 
     private void addHomeToolbar(FrameLayout home) {
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-2, -2,
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        toolbar.setPadding(dp(4), 0, dp(4), 0);
+        toolbar.setBackground(homeControlBackground());
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-2, dp(HOME_CONTROL_HEIGHT),
                 Gravity.TOP | Gravity.RIGHT);
         position.rightMargin = inset;
         position.topMargin = dp(24);
@@ -601,17 +761,18 @@ public final class LauncherActivity extends Activity {
         updateNetworkIndicator();
 
         notificationsButton = addIconButton(toolbar, R.drawable.toolbar_bell, R.string.notifications,
-                8, v -> showNotifications());
+                2, v -> showNotifications());
         settingsButton = addIconButton(toolbar, R.drawable.toolbar_settings, R.string.system_settings,
-                8, v -> openSystemSettings());
-        appsButton = addIconButton(toolbar, R.drawable.toolbar_apps, R.string.all_apps,
-                8, v -> openCatalog());
+                2, v -> openSystemSettings());
+        for (View button : new View[] {networkButton, notificationsButton, settingsButton}) {
+            button.setBackground(interactiveBackground(10, Color.TRANSPARENT, Color.TRANSPARENT));
+        }
+        networkButton.setNextFocusLeftId(networkButton.getId());
         networkButton.setNextFocusRightId(notificationsButton.getId());
         notificationsButton.setNextFocusLeftId(networkButton.getId());
         notificationsButton.setNextFocusRightId(settingsButton.getId());
         settingsButton.setNextFocusLeftId(notificationsButton.getId());
-        settingsButton.setNextFocusRightId(appsButton.getId());
-        appsButton.setNextFocusLeftId(settingsButton.getId());
+        settingsButton.setNextFocusRightId(settingsButton.getId());
         networkButton.setOnFocusChangeListener((view, focused) -> {
             if (focused) homeFocusId = HOME_NETWORK;
         });
@@ -621,9 +782,6 @@ public final class LauncherActivity extends Activity {
         settingsButton.setOnFocusChangeListener((view, focused) -> {
             if (focused) homeFocusId = HOME_SETTINGS;
         });
-        appsButton.setOnFocusChangeListener((view, focused) -> {
-            if (focused) homeFocusId = null;
-        });
         setHomeActionsEnabled(moving == null);
     }
 
@@ -631,7 +789,6 @@ public final class LauncherActivity extends Activity {
         networkButton.setEnabled(enabled);
         notificationsButton.setEnabled(enabled);
         settingsButton.setEnabled(enabled);
-        appsButton.setEnabled(enabled);
     }
 
     private void openSystemSettings() {
@@ -681,104 +838,72 @@ public final class LauncherActivity extends Activity {
                 getString(R.string.network_settings_status, getString(description)));
     }
 
-    private void focusHomeToolbar(String previousFocusId) {
-        if (HOME_NETWORK.equals(previousFocusId)) networkButton.requestFocus();
-        else if (HOME_NOTIFICATIONS.equals(previousFocusId)) notificationsButton.requestFocus();
-        else if (HOME_SETTINGS.equals(previousFocusId)) settingsButton.requestFocus();
-        else appsButton.requestFocus();
-    }
-
-    private void addFavoriteRows(LinearLayout dock, LinearLayout.LayoutParams layout,
-            List<AppCatalog.App> pinned, String previousFocusId) {
-        ScrollView scroll = new ScrollView(this);
-        favoriteScroll = scroll;
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        scroll.setFocusable(false);
-        scroll.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
-        addScrollingTiles(dock, layout, scroll);
-
-        LinearLayout rows = new LinearLayout(this);
-        rows.setOrientation(LinearLayout.VERTICAL);
-        rows.setClipChildren(false);
-        scroll.addView(rows, new ScrollView.LayoutParams(-1, -2));
-
-        List<Tile> tiles = new ArrayList<>();
-        Tile previousFocus = null;
-        for (int first = 0; first < pinned.size(); first += COLUMNS) {
-            LinearLayout row = new LinearLayout(this);
-            row.setClipChildren(false);
-            LinearLayout.LayoutParams rowLayout = new LinearLayout.LayoutParams(-1, cardHeight);
-            if (first > 0) rowLayout.topMargin = gap;
-            rows.addView(row, rowLayout);
-
-            for (int index = first; index < Math.min(first + COLUMNS, pinned.size()); index++) {
-                AppCatalog.App app = pinned.get(index);
-                Tile tile = new Tile();
-                tile.bind(app, false);
-                tile.setId(View.generateViewId());
-                tile.setFocusable(true);
-                if (moving == null) {
-                    tile.setOnClickListener(v -> {
-                        if (moving == null) launchApp(app);
-                    });
-                    tile.setOnLongClickListener(v -> {
-                        startMove(app);
-                        return true;
-                    });
-                } else if (index == moving.position) {
-                    tile.showMoveGuides(moving);
-                }
-                tile.setOnFocusChangeListener((v, focused) -> {
-                    if (focused) homeFocusId = app.id();
+    private List<View> addFavoriteRow(LinearLayout parent, List<AppCatalog.App> pinned) {
+        LinearLayout row = new LinearLayout(this);
+        row.setClipChildren(false);
+        parent.addView(row, new LinearLayout.LayoutParams(-1, cardHeight));
+        List<View> tiles = new ArrayList<>();
+        boolean inCatalog = gridOpen;
+        for (int index = 0; index < pinned.size(); index++) {
+            AppCatalog.App app = pinned.get(index);
+            Tile tile = new Tile();
+            tile.bind(app, false);
+            if (inCatalog) tile.setBackground(interactiveBackground(14, 0xef282538, 0x799c87a6));
+            tile.setId(View.generateViewId());
+            tile.setFocusable(true);
+            if (moving == null) {
+                int column = index;
+                tile.setOnClickListener(v -> launchApp(app));
+                tile.setOnLongClickListener(v -> {
+                    showAppMenu(app, true, KeyEvent.KEYCODE_UNKNOWN);
+                    return true;
                 });
-                LinearLayout.LayoutParams tileLayout = new LinearLayout.LayoutParams(cardWidth, -1);
-                if (index > first) tileLayout.setMarginStart(gap);
-                row.addView(tile, tileLayout);
-                tiles.add(tile);
-                favoriteTiles.put(app.id(), tile);
-                if (app.id().equals(previousFocusId)) previousFocus = tile;
+                tile.setOnKeyListener((v, key, event) -> onFavoriteDown(event, column));
+            } else if (index == moving.position) {
+                tile.showMoveGuides(moving);
             }
+            tile.setOnFocusChangeListener((v, focused) -> {
+                if (!focused) return;
+                if (inCatalog) gridFocusId = app.id();
+                else homeFocusId = app.id();
+            });
+            LinearLayout.LayoutParams tileLayout = new LinearLayout.LayoutParams(cardWidth, -1);
+            if (index > 0) tileLayout.setMarginStart(gap);
+            row.addView(tile, tileLayout);
+            tiles.add(tile);
+            favoriteTiles.put(app.id(), tile);
         }
-
-        int firstRowSize = Math.min(COLUMNS, tiles.size());
-        appsButton.setNextFocusDownId(tiles.get(firstRowSize - 1).getId());
-        settingsButton.setNextFocusDownId(tiles.get(Math.max(0, firstRowSize - 2)).getId());
-        notificationsButton.setNextFocusDownId(tiles.get(Math.max(0, firstRowSize - 3)).getId());
-        networkButton.setNextFocusDownId(tiles.get(Math.max(0, firstRowSize - 4)).getId());
-        for (int index = 0; index < tiles.size(); index++) {
-            Tile tile = tiles.get(index);
-            if (index >= COLUMNS) tile.setNextFocusUpId(tiles.get(index - COLUMNS).getId());
-            else if (index == firstRowSize - 1) tile.setNextFocusUpId(appsButton.getId());
-            else if (index == firstRowSize - 2) tile.setNextFocusUpId(settingsButton.getId());
-            else if (index == firstRowSize - 3) tile.setNextFocusUpId(notificationsButton.getId());
-            else tile.setNextFocusUpId(networkButton.getId());
-            int nextRow = (index / COLUMNS + 1) * COLUMNS;
-            if (nextRow < tiles.size()) {
-                int nextTile = Math.min(index + COLUMNS, tiles.size() - 1);
-                tile.setNextFocusDownId(tiles.get(nextTile).getId());
-            }
-        }
-
-        if (previousFocus == null) focusHomeToolbar(previousFocusId);
-        else previousFocus.requestFocus();
+        return tiles;
     }
 
-    private void showGrid() {
+    private boolean onFavoriteDown(KeyEvent event, int column) {
+        if (event.getKeyCode() != KeyEvent.KEYCODE_DPAD_DOWN) return false;
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+            if (!gridOpen) openCatalog(column, false);
+            else if (grid != null) grid.focusFirstRowColumn(column);
+        }
+        return true;
+    }
+
+    private void showGrid(int openingColumn) {
+        String selectionId = gridFocusId;
         FrameLayout layer = new FrameLayout(this);
         catalogPanel = layer;
-        layer.setBackgroundColor(0xff101622);
-        layer.addView(createWallpaper(), fillFrame());
+        catalogBackdrop = new View(this);
+        catalogBackdrop.setBackgroundColor(0xcc0f1422);
+        catalogBackdrop.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        layer.addView(catalogBackdrop, fillFrame());
+        layer.setClipChildren(false);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackgroundColor(0xcc0f1422);
         panel.setClipChildren(false);
         panel.setClipToPadding(false);
         panel.setPadding(inset, dp(24), inset, dp(21));
         layer.addView(panel, fillFrame());
         content.addView(layer, fillFrame());
 
-        LinearLayout toolbar = addToolbar(panel, R.string.all_apps, 29);
+        LinearLayout toolbar = addToolbar(panel, selectingFavorite ? R.string.add_favorite : R.string.all_apps, 29);
+        catalogHeader = toolbar;
         Button filter = new Button(this);
         filter.setId(View.generateViewId());
         filter.setText(R.string.app_filter);
@@ -791,27 +916,57 @@ public final class LauncherActivity extends Activity {
         filter.setBackground(interactiveBackground(20));
         filter.setOnClickListener(v -> showFilter());
         toolbar.addView(filter, new LinearLayout.LayoutParams(-2, dp(34)));
-        List<AppCatalog.App> listed = apps;
-        if (!showMobileApps) {
-            listed = new ArrayList<>();
-            for (AppCatalog.App app : apps) {
-                if (app.supportsTv()) listed.add(app);
-            }
+
+        catalogBody = new LinearLayout(this);
+        catalogBody.setOrientation(LinearLayout.VERTICAL);
+        catalogBody.setClipChildren(false);
+        catalogBody.setClipToPadding(false);
+        panel.addView(catalogBody, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        List<AppCatalog.App> pinned = moving == null ? favorites.available(installed) : moving.order;
+        catalogTray = addFavoriteTray(catalogBody, dp(9));
+        List<View> topRow = pinned.isEmpty()
+                ? Collections.singletonList(addEmptyFavoriteTile(catalogTray))
+                : addFavoriteRow(catalogTray, pinned);
+        for (View tile : topRow) tile.setNextFocusUpId(filter.getId());
+        filter.setNextFocusDownId(topRow.get(topRow.size() - 1).getId());
+
+        List<AppCatalog.App> listed = new ArrayList<>();
+        for (AppCatalog.App app : apps) {
+            if (!favorites.contains(app)) listed.add(app);
         }
+        if (!showMobileApps) listed.removeIf(app -> !app.supportsTv());
 
         LinearLayout.LayoutParams gridPosition = new LinearLayout.LayoutParams(-1, 0, 1);
-        gridPosition.topMargin = dp(12);
+        gridPosition.topMargin = dp(8);
         if (listed.isEmpty()) {
-            TextView empty = label(getString(appsLoaded ? R.string.no_apps : R.string.loading),
-                    17, MUTED_COLOR);
-            panel.addView(empty, gridPosition);
-            addHint(panel, R.string.back_hint);
-            filter.requestFocus();
+            if (pinned.isEmpty()) {
+                catalogBody.addView(label(getString(appsLoaded ? R.string.no_apps : R.string.loading),
+                        17, MUTED_COLOR), gridPosition);
+            }
+            Tile favorite = favoriteTiles.get(selectionId);
+            int column = Math.max(0, Math.min(openingColumn, topRow.size() - 1));
+            (favorite != null && openingColumn < 0 ? favorite : topRow.get(column)).requestFocus();
             return;
         }
 
-        addGrid(panel, gridPosition, listed, filter);
-        addHint(panel, R.string.app_menu_hint);
+        addGrid(catalogBody, gridPosition, listed, topRow, selectionId, openingColumn);
+    }
+
+    private LinearLayout addFavoriteTray(LinearLayout parent, int topMargin) {
+        LinearLayout tray = new LinearLayout(this);
+        tray.setOrientation(LinearLayout.VERTICAL);
+        tray.setClipChildren(false);
+        tray.setClipToPadding(false);
+        int padding = dp(10);
+        tray.setPadding(padding, padding, padding, padding);
+        tray.setBackground(surface(0x35716083, 0x57dfb4d2, 18));
+        LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(-1, cardHeight + padding * 2);
+        position.setMarginStart(-padding);
+        position.setMarginEnd(-padding);
+        position.topMargin = topMargin;
+        parent.addView(tray, position);
+        return tray;
     }
 
     private LinearLayout addToolbar(LinearLayout panel, int titleId, int titleSize) {
@@ -851,12 +1006,10 @@ public final class LauncherActivity extends Activity {
     }
 
     private void addGrid(LinearLayout panel, LinearLayout.LayoutParams layout,
-            List<AppCatalog.App> listed, Button toolbarButton) {
-        CatalogGrid items = new CatalogGrid();
+            List<AppCatalog.App> listed, List<View> topRow, String selectionId, int openingColumn) {
+        CatalogGrid items = new CatalogGrid(topRow);
         grid = items;
         items.setId(View.generateViewId());
-        items.setNextFocusUpId(toolbarButton.getId());
-        toolbarButton.setNextFocusDownId(items.getId());
         items.setNumColumns(COLUMNS);
         items.setColumnWidth(cardWidth);
         items.setHorizontalSpacing(gap);
@@ -868,34 +1021,45 @@ public final class LauncherActivity extends Activity {
         items.setOverScrollMode(View.OVER_SCROLL_NEVER);
         items.setAdapter(new GridAdapter(listed));
         items.setOnItemClickListener((parent, view, position, id) -> {
-            if (gridOpen) launchApp(listed.get(position));
+            if (gridOpen && !openingCatalog && moving == null) activateApp(listed.get(position));
         });
         items.setOnItemLongClickListener((parent, view, position, id) -> {
-            showAppMenu(listed.get(position), KeyEvent.KEYCODE_UNKNOWN);
+            if (openingCatalog || selectingFavorite || moving != null || changingFavorite) return false;
+            showAppMenu(listed.get(position), false, KeyEvent.KEYCODE_UNKNOWN);
             return true;
         });
         items.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                gridFocusId = listed.get(position).id();
+                if (items.hasFocus()) gridFocusId = listed.get(position).id();
             }
 
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
         addScrollingTiles(panel, layout, items);
 
+        if (openingColumn >= 0) {
+            items.focusFirstRowColumn(openingColumn);
+            return;
+        }
+        Tile favorite = favoriteTiles.get(selectionId);
+        if (favorite != null) {
+            favorite.requestFocus();
+            return;
+        }
+
+        items.requestFocus();
         int position = 0;
         for (int i = 0; i < listed.size(); i++) {
-            if (listed.get(i).id().equals(gridFocusId)) {
+            if (listed.get(i).id().equals(selectionId)) {
                 position = i;
                 break;
             }
         }
-        items.requestFocus();
         items.setSelection(position);
     }
 
     private void showFilter() {
-        if (!gridOpen) return;
+        if (!gridOpen || moving != null || changingFavorite) return;
         List<PanelOption> choices = new ArrayList<>();
         choices.add(new PanelOption(getString(R.string.tv_only), () -> setMobileFilter(false)));
         choices.add(new PanelOption(getString(R.string.tv_and_mobile), () -> setMobileFilter(true)));
@@ -910,12 +1074,20 @@ public final class LauncherActivity extends Activity {
         renderScreen();
     }
 
-    private void showAppMenu(AppCatalog.App app, int openingKey) {
-        if (!gridOpen) return;
-        int favoriteAction = favorites.contains(app) ? R.string.remove_favorite : R.string.add_favorite;
+    private void showAppMenu(AppCatalog.App app, boolean inFavorites, int openingKey) {
+        if (openingCatalog || closingCatalog || changingFavorite) return;
         List<PanelOption> actions = new ArrayList<>();
         actions.add(new PanelOption(getString(R.string.open_app), () -> launchApp(app)));
-        actions.add(new PanelOption(getString(favoriteAction), () -> toggleFavorite(app)));
+        if (favorites.contains(app)) {
+            actions.add(new PanelOption(getString(R.string.remove_favorite), () -> toggleFavorite(app)));
+        } else if (favorites.isFull(installed)) {
+            actions.add(new PanelOption(favoritesFullMessage(), null));
+        } else {
+            actions.add(new PanelOption(getString(R.string.add_favorite), () -> toggleFavorite(app)));
+        }
+        if (inFavorites) {
+            actions.add(new PanelOption(getString(R.string.reorder_favorites), () -> startMove(app)));
+        }
         actions.add(new PanelOption(getString(R.string.app_info),
                 () -> showPackageScreen(app, Settings.ACTION_APPLICATION_DETAILS_SETTINGS)));
         if (!app.builtIn) {
@@ -942,10 +1114,15 @@ public final class LauncherActivity extends Activity {
             button.setMinHeight(dp(47));
             button.setStateListAnimator(null);
             button.setBackground(interactiveBackground(12));
-            button.setOnClickListener(v -> {
-                dialog.dismiss();
-                option.action.run();
-            });
+            if (option.action == null) {
+                button.setTextColor(MUTED_COLOR);
+                button.setEnabled(false);
+            } else {
+                button.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    option.action.run();
+                });
+            }
             LinearLayout.LayoutParams buttonPosition = new LinearLayout.LayoutParams(-1, -2);
             if (i > 0) buttonPosition.topMargin = dp(8);
             body.addView(button, buttonPosition);
@@ -1122,22 +1299,149 @@ public final class LauncherActivity extends Activity {
     }
 
     private void toggleFavorite(AppCatalog.App app) {
-        List<AppCatalog.App> pinned = gridOpen ? Collections.emptyList() : favorites.available(installed);
-        boolean added = favorites.toggle(app);
-        if (gridOpen && grid != null) {
-            for (int i = 0; i < grid.getChildCount(); i++) {
-                Tile tile = (Tile) grid.getChildAt(i);
-                if (app.equals(tile.getTag())) tile.bind(app, added);
+        boolean added = !favorites.contains(app);
+        if (added) {
+            if (!favorites.add(app, installed)) {
+                notifyUser(favoritesFullMessage());
+                return;
             }
         } else {
-            int position = pinned.indexOf(app);
-            if (position >= 0) {
-                int neighbor = position + 1 < pinned.size() ? position + 1 : position - 1;
-                homeFocusId = neighbor >= 0 ? pinned.get(neighbor).id() : null;
+            if (!gridOpen && animationsEnabled()) {
+                gridFocusId = app.id();
+                openCatalog(-1, false, () -> showFavoriteChange(app, false, false));
             }
-            renderScreen();
+            favorites.remove(app);
         }
-        notifyUser(getString(added ? R.string.added : R.string.removed, app.label));
+        if (!gridOpen) {
+            gridFocusId = app.id();
+            openCatalog(-1, false);
+        }
+        if (!openingCatalog) showFavoriteChange(app, added, false);
+    }
+
+    private void activateApp(AppCatalog.App app) {
+        if (changingFavorite) return;
+        if (!selectingFavorite) {
+            launchApp(app);
+            return;
+        }
+        if (!favorites.add(app, installed)) {
+            notifyUser(favoritesFullMessage());
+            return;
+        }
+        homeFocusId = app.id();
+        selectingFavorite = false;
+        showFavoriteChange(app, true, true);
+    }
+
+    private String favoritesFullMessage() {
+        return getString(R.string.favorites_full, Favorites.MAX_APPS);
+    }
+
+    private void showFavoriteChange(AppCatalog.App app, boolean added, boolean returnHome) {
+        Map<String, int[]> previous = animationsEnabled()
+                ? tilePositions(visibleCatalogTiles()) : Collections.emptyMap();
+        CatalogPosition viewport = grid == null || previous.isEmpty() ? null : grid.rememberPosition(app.id());
+        gridFocusId = app.id();
+        renderScreen();
+        if (grid != null && viewport != null) grid.restorePosition(viewport, app.id());
+
+        Runnable finish = () -> {
+            clearFavoriteFlight();
+            if (returnHome) closeCatalog();
+            notifyUser(getString(added ? R.string.added : R.string.removed, app.label));
+        };
+        int[] from = previous.get(app.id());
+        if (from == null) {
+            finish.run();
+            return;
+        }
+
+        View panel = catalogPanel;
+        changingFavorite = true;
+        ViewTreeObserver observer = panel.getViewTreeObserver();
+        observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                ViewTreeObserver liveObserver = observer.isAlive() ? observer : panel.getViewTreeObserver();
+                liveObserver.removeOnPreDrawListener(this);
+                if (catalogPanel != panel || !changingFavorite) return true;
+                Map<String, Tile> visible = visibleCatalogTiles();
+                for (Map.Entry<String, int[]> entry : previous.entrySet()) {
+                    if (entry.getKey().equals(app.id())) continue;
+                    Tile neighbor = visible.get(entry.getKey());
+                    if (neighbor != null) neighbor.animateFrom(entry.getValue());
+                }
+                flyFavorite(app, from, visible.get(app.id()), finish);
+                return true;
+            }
+        });
+    }
+
+    private Map<String, Tile> visibleCatalogTiles() {
+        Map<String, Tile> visible = new HashMap<>(favoriteTiles);
+        if (grid != null) {
+            for (int i = 0; i < grid.getChildCount(); i++) {
+                Tile tile = (Tile) grid.getChildAt(i);
+                if (tile.getTag() instanceof AppCatalog.App) {
+                    visible.put(((AppCatalog.App) tile.getTag()).id(), tile);
+                }
+            }
+        }
+        return visible;
+    }
+
+    private Map<String, int[]> tilePositions(Map<String, Tile> tiles) {
+        Map<String, int[]> positions = new HashMap<>();
+        for (Map.Entry<String, Tile> entry : tiles.entrySet()) {
+            if (entry.getValue().isLaidOut()) positions.put(entry.getKey(), screenPosition(entry.getValue()));
+        }
+        return positions;
+    }
+
+    private int[] screenPosition(View view) {
+        int[] position = new int[2];
+        view.getLocationOnScreen(position);
+        return position;
+    }
+
+    private void flyFavorite(AppCatalog.App app, int[] from, Tile landing, Runnable finish) {
+        int[] to;
+        if (landing != null) {
+            to = screenPosition(landing);
+        } else {
+            int[] tray = screenPosition(catalogTray);
+            to = new int[] {from[0], tray[1] + catalogTray.getHeight() + gap};
+        }
+        int[] origin = screenPosition(content);
+        int left = from[0] - origin[0];
+        int top = from[1] - origin[1];
+        Tile flight = new Tile();
+        flight.bind(app, false);
+        flight.setBackground(surface(0xff323045, ACCENT, 14));
+        flight.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        flight.measure(View.MeasureSpec.makeMeasureSpec(cardWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(cardHeight, View.MeasureSpec.EXACTLY));
+        flight.layout(left, top, left + cardWidth, top + cardHeight);
+        content.getOverlay().add(flight);
+        flyingFavorite = flight;
+        favoriteLanding = landing;
+        if (landing != null) landing.setAlpha(0f);
+        flight.animate().translationX(to[0] - from[0]).translationY(to[1] - from[1])
+                .alpha(landing == null ? 0f : 1f).setDuration(FAVORITE_FLIGHT_MS)
+                .setInterpolator(new AccelerateDecelerateInterpolator()).withEndAction(finish).start();
+    }
+
+    private void clearFavoriteFlight() {
+        changingFavorite = false;
+        if (flyingFavorite != null) {
+            flyingFavorite.animate().cancel();
+            content.getOverlay().remove(flyingFavorite);
+            flyingFavorite = null;
+        }
+        if (favoriteLanding != null) {
+            favoriteLanding.setAlpha(1f);
+            favoriteLanding = null;
+        }
     }
 
     private void launchApp(AppCatalog.App app) {
@@ -1156,7 +1460,7 @@ public final class LauncherActivity extends Activity {
     }
 
     private void addScrollingTiles(LinearLayout parent, LinearLayout.LayoutParams layout,
-            ViewGroup viewport) {
+            CatalogGrid viewport) {
         int side = dp(8);
         layout.setMarginStart(-side);
         layout.setMarginEnd(-side);
@@ -1182,37 +1486,22 @@ public final class LauncherActivity extends Activity {
 
         Runnable update = () -> updateScrollbar(viewport, bar);
         viewport.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> v.post(update));
-        if (viewport instanceof GridView) {
-            ((GridView) viewport).setOnScrollListener(new AbsListView.OnScrollListener() {
-                @Override public void onScrollStateChanged(AbsListView view, int state) {}
+        viewport.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(AbsListView view, int state) {}
 
-                @Override public void onScroll(AbsListView view, int first, int visible, int total) {
-                    update.run();
-                }
-            });
-        } else {
-            viewport.setOnScrollChangeListener((v, x, y, oldX, oldY) -> update.run());
-        }
+            @Override public void onScroll(AbsListView view, int first, int visible, int total) {
+                update.run();
+            }
+        });
     }
 
-    private void updateScrollbar(ViewGroup viewport, TileScrollbar bar) {
+    private void updateScrollbar(CatalogGrid viewport, TileScrollbar bar) {
         int visibleHeight = viewport.getHeight() - viewport.getPaddingTop() - viewport.getPaddingBottom();
         if (viewport.getChildCount() == 0 || visibleHeight <= 0) {
             bar.setScroll(0, 0, 0);
-        } else if (viewport instanceof CatalogGrid) {
-            CatalogGrid items = (CatalogGrid) viewport;
-            bar.setScroll(items.contentHeight(), visibleHeight, items.scrollOffset());
         } else {
-            bar.setScroll(viewport.getChildAt(0).getHeight(), visibleHeight, viewport.getScrollY());
+            bar.setScroll(viewport.contentHeight(), visibleHeight, viewport.scrollOffset());
         }
-    }
-
-    private TextView addHint(LinearLayout parent, int textId) {
-        LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(-1, -2);
-        position.topMargin = dp(9);
-        TextView hint = label(getString(textId), 13, MUTED_COLOR);
-        parent.addView(hint, position);
-        return hint;
     }
 
     private TextView label(String text, int size, int color) {
@@ -1246,12 +1535,16 @@ public final class LauncherActivity extends Activity {
     }
 
     private Drawable interactiveBackground(int radius) {
+        return interactiveBackground(radius, 0xe31b2335, 0x5074809a);
+    }
+
+    private Drawable interactiveBackground(int radius, int fill, int edge) {
         StateListDrawable background = new StateListDrawable();
         background.addState(new int[] {android.R.attr.state_focused},
                 surface(0xff323045, ACCENT, radius));
         background.addState(new int[] {android.R.attr.state_selected},
                 surface(0xff323045, ACCENT, radius));
-        background.addState(new int[0], surface(0xe31b2335, 0x5074809a, radius));
+        background.addState(new int[0], surface(fill, edge, radius));
         return background;
     }
 
@@ -1275,18 +1568,11 @@ public final class LauncherActivity extends Activity {
         }
 
         int destination(int key) {
-            int column = position % COLUMNS;
             switch (key) {
                 case KeyEvent.KEYCODE_DPAD_LEFT:
-                    return column == 0 ? position : position - 1;
+                    return Math.max(0, position - 1);
                 case KeyEvent.KEYCODE_DPAD_RIGHT:
-                    return column == COLUMNS - 1 || position == order.size() - 1
-                            ? position : position + 1;
-                case KeyEvent.KEYCODE_DPAD_UP:
-                    return position < COLUMNS ? position : position - COLUMNS;
-                case KeyEvent.KEYCODE_DPAD_DOWN:
-                    int nextRow = position - column + COLUMNS;
-                    return nextRow >= order.size() ? position : Math.min(position + COLUMNS, order.size() - 1);
+                    return Math.min(order.size() - 1, position + 1);
                 default:
                     return position;
             }
@@ -1300,6 +1586,18 @@ public final class LauncherActivity extends Activity {
         PanelOption(String label, Runnable action) {
             this.label = label;
             this.action = action;
+        }
+    }
+
+    private static final class CatalogPosition {
+        final String anchorId;
+        final int top;
+        final int height;
+
+        CatalogPosition(String anchorId, int top, int height) {
+            this.anchorId = anchorId;
+            this.top = top;
+            this.height = height;
         }
     }
 
@@ -1329,14 +1627,60 @@ public final class LauncherActivity extends Activity {
     private final class CatalogGrid extends GridView {
         private static final int ROW_SCROLL_MS = 220;
         private static final int MAX_SCROLL_MS = 640;
+        private final List<View> topRow;
         private ValueAnimator selectionScroll;
         private int pendingPosition = INVALID_POSITION;
 
-        CatalogGrid() {
+        CatalogGrid(List<View> topRow) {
             super(LauncherActivity.this);
+            this.topRow = topRow;
+        }
+
+        void focusFirstRowColumn(int column) {
+            int position = Math.min(column, getCount() - 1);
+            requestFocus();
+            setSelection(position);
+            gridFocusId = ((AppCatalog.App) getItemAtPosition(position)).id();
+        }
+
+        CatalogPosition rememberPosition(String movedId) {
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                AppCatalog.App app = (AppCatalog.App) child.getTag();
+                if (app == null || app.id().equals(movedId)) continue;
+                return new CatalogPosition(app.id(), child.getTop() - getPaddingTop(),
+                        getHeight() - getPaddingTop() - getPaddingBottom());
+            }
+            return null;
+        }
+
+        void restorePosition(CatalogPosition viewport, String movedId) {
+            int anchor = positionOf(viewport.anchorId);
+            if (anchor < 0) return;
+            if (!hasFocus()) {
+                setSelectionFromTop(anchor, viewport.top);
+                return;
+            }
+            int moved = positionOf(movedId);
+            if (moved < 0) return;
+            int top = viewport.top + (moved / COLUMNS - anchor / COLUMNS) * (cardHeight + gap);
+            if (top >= 0 && top + cardHeight <= viewport.height) setSelectionFromTop(moved, top);
+        }
+
+        int positionOf(String id) {
+            for (int position = 0; position < getCount(); position++) {
+                AppCatalog.App app = (AppCatalog.App) getItemAtPosition(position);
+                if (app.id().equals(id)) return position;
+            }
+            return INVALID_POSITION;
         }
 
         @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+            int position = selectionScroll == null ? getSelectedItemPosition() : pendingPosition;
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP && selectionScroll == null
+                    && position >= 0 && position < COLUMNS) {
+                return topRow.get(Math.min(position, topRow.size() - 1)).requestFocus();
+            }
             boolean vertical = keyCode == KeyEvent.KEYCODE_DPAD_UP
                     || keyCode == KeyEvent.KEYCODE_DPAD_DOWN;
             boolean horizontal = keyCode == KeyEvent.KEYCODE_DPAD_LEFT
@@ -1346,7 +1690,6 @@ public final class LauncherActivity extends Activity {
                 return super.onKeyDown(keyCode, event);
             }
 
-            int position = selectionScroll == null ? getSelectedItemPosition() : pendingPosition;
             if (position == INVALID_POSITION) return super.onKeyDown(keyCode, event);
             int next = nextPosition(position, keyCode);
             if (next == position) {
@@ -1499,7 +1842,6 @@ public final class LauncherActivity extends Activity {
         private final ImageView icon;
         private final TextView name;
         private final TextView star;
-        private ObjectAnimator pulse;
         private ObjectAnimator slide;
         private boolean scaled;
 
@@ -1549,21 +1891,31 @@ public final class LauncherActivity extends Activity {
 
         void showMoveGuides(FavoriteMove move) {
             animate().cancel();
-            if (pulse != null) pulse.cancel();
-            addMoveGuide(move, KeyEvent.KEYCODE_DPAD_LEFT, "←", Gravity.LEFT | Gravity.CENTER_VERTICAL);
-            addMoveGuide(move, KeyEvent.KEYCODE_DPAD_RIGHT, "→", Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-            addMoveGuide(move, KeyEvent.KEYCODE_DPAD_UP, "↑", Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-            addMoveGuide(move, KeyEvent.KEYCODE_DPAD_DOWN, "↓", Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            setClipChildren(false);
+            int scaledEdge = Math.round(cardWidth * (move.tileScale - 1f) / 2);
+            int available = Math.max(1, (int) ((gap - scaledEdge) / move.tileScale));
+            int width = Math.max(1, Math.min(dp(13), available - dp(3)));
+            int offset = width + (available - width) / 2;
+            if (move.destination(KeyEvent.KEYCODE_DPAD_LEFT) != move.position) {
+                addMoveGuide(true, width, offset);
+            }
+            if (move.destination(KeyEvent.KEYCODE_DPAD_RIGHT) != move.position) {
+                addMoveGuide(false, width, offset);
+            }
         }
 
-        private void addMoveGuide(FavoriteMove move, int key, String glyph, int gravity) {
-            if (move.destination(key) == move.position) return;
-            TextView arrow = label(glyph, 10, 0xff241a2c);
-            arrow.setGravity(Gravity.CENTER);
-            arrow.setBackground(surface(ACCENT, ACCENT, 11));
+        private void addMoveGuide(boolean left, int width, int offset) {
+            ImageView arrow = new ImageView(LauncherActivity.this);
+            arrow.setImageResource(R.drawable.favorite_move_chevron);
+            arrow.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            arrow.setPadding(dp(1), 0, dp(1), 0);
+            arrow.setScaleX(left ? -1f : 1f);
+            arrow.setBackground(surface(0xfc322c42, 0x99ffc8d9, 12));
             arrow.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(dp(14), dp(14), gravity);
-            position.setMargins(dp(4), dp(2), dp(4), dp(2));
+            int gravity = (left ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL;
+            FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(width, dp(24), gravity);
+            if (left) position.leftMargin = -offset;
+            else position.rightMargin = -offset;
             addView(arrow, position);
         }
 
@@ -1589,7 +1941,6 @@ public final class LauncherActivity extends Activity {
 
         @Override protected void onDetachedFromWindow() {
             animate().cancel();
-            if (pulse != null) pulse.cancel();
             if (slide != null) slide.cancel();
             scaled = false;
             setScaleX(1f);
@@ -1605,7 +1956,6 @@ public final class LauncherActivity extends Activity {
             if (focused == scaled) return;
             scaled = focused;
             animate().cancel();
-            if (pulse != null) pulse.cancel();
             setTranslationZ(focused ? dp(5) : 0);
 
             float scale = focused && animationsEnabled() ? FOCUSED_SCALE : 1f;
@@ -1617,16 +1967,6 @@ public final class LauncherActivity extends Activity {
             }
             animate().scaleX(scale).scaleY(scale).setDuration(155)
                     .setInterpolator(new DecelerateInterpolator()).start();
-            if (!focused) return;
-
-            pulse = ObjectAnimator.ofPropertyValuesHolder(this,
-                    PropertyValuesHolder.ofFloat(View.SCALE_X, FOCUSED_SCALE, PULSE_SCALE, FOCUSED_SCALE),
-                    PropertyValuesHolder.ofFloat(View.SCALE_Y, FOCUSED_SCALE, PULSE_SCALE, FOCUSED_SCALE));
-            pulse.setDuration(2400);
-            pulse.setStartDelay(180);
-            pulse.setRepeatCount(ValueAnimator.INFINITE);
-            pulse.setInterpolator(new AccelerateDecelerateInterpolator());
-            pulse.start();
         }
 
         void animateFrom(int[] previousLocation) {

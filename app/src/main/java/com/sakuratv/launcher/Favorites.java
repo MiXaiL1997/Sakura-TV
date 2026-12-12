@@ -11,6 +11,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 
 final class Favorites {
+    static final int MAX_APPS = 5;
     private static final String KEY = "ordered_favorites";
     private final SharedPreferences preferences;
     private final Set<String> orderedIds = new LinkedHashSet<>();
@@ -19,7 +20,7 @@ final class Favorites {
         this.preferences = preferences;
         try {
             JSONArray saved = new JSONArray(preferences.getString(KEY, "[]"));
-            for (int i = 0; i < saved.length(); i++) {
+            for (int i = 0; i < saved.length() && orderedIds.size() < MAX_APPS; i++) {
                 orderedIds.add(saved.getString(i));
             }
         } catch (JSONException | ClassCastException ignored) {
@@ -31,11 +32,24 @@ final class Favorites {
         return orderedIds.contains(app.id());
     }
 
-    boolean toggle(AppCatalog.App app) {
-        boolean added = !orderedIds.remove(app.id());
-        if (added) orderedIds.add(app.id());
+    boolean isFull(Map<String, AppCatalog.App> installed) {
+        return orderedIds.size() == MAX_APPS && orderedIds.stream().allMatch(installed::containsKey);
+    }
+
+    boolean add(AppCatalog.App app, Map<String, AppCatalog.App> installed) {
+        if (contains(app)) return true;
+        if (isFull(installed)) return false;
+        if (orderedIds.size() == MAX_APPS) {
+            // Replace one unavailable favorite only when its saved slot is needed.
+            orderedIds.stream().filter(id -> !installed.containsKey(id)).findFirst().ifPresent(orderedIds::remove);
+        }
+        orderedIds.add(app.id());
         save();
-        return added;
+        return true;
+    }
+
+    void remove(AppCatalog.App app) {
+        if (orderedIds.remove(app.id())) save();
     }
 
     void reorder(List<AppCatalog.App> visibleOrder) {
