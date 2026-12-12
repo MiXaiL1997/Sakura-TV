@@ -85,6 +85,7 @@ public final class LauncherActivity extends Activity {
     private static final int MUTED_COLOR = 0xffd0c8d3;
     private static final int ACCENT = 0xffffc8d9;
     private static final float FOCUSED_SCALE = 1.045f;
+    private static final int TILE_CORNER_RADIUS_DP = 14;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
@@ -693,7 +694,7 @@ public final class LauncherActivity extends Activity {
         tile.setGravity(Gravity.CENTER);
         tile.setPadding(dp(8), 0, dp(8), 0);
         tile.setStateListAnimator(null);
-        tile.setBackground(interactiveBackground(14, 0xef282538, 0x799c87a6));
+        tile.setBackground(interactiveBackground(TILE_CORNER_RADIUS_DP, 0xef282538, 0x799c87a6));
         tile.setFocusable(true);
         tile.setOnClickListener(v -> beginFavoriteSelection());
         tile.setOnKeyListener((v, key, event) -> onFavoriteDown(event, 0));
@@ -848,7 +849,9 @@ public final class LauncherActivity extends Activity {
             AppCatalog.App app = pinned.get(index);
             Tile tile = new Tile();
             tile.bind(app, false);
-            if (inCatalog) tile.setBackground(interactiveBackground(14, 0xef282538, 0x799c87a6));
+            if (inCatalog) {
+                tile.setBackground(interactiveBackground(TILE_CORNER_RADIUS_DP, 0xef282538, 0x799c87a6));
+            }
             tile.setId(View.generateViewId());
             tile.setFocusable(true);
             if (moving == null) {
@@ -1417,7 +1420,7 @@ public final class LauncherActivity extends Activity {
         int top = from[1] - origin[1];
         Tile flight = new Tile();
         flight.bind(app, false);
-        flight.setBackground(surface(0xff323045, ACCENT, 14));
+        flight.setBackground(surface(0xff323045, ACCENT, TILE_CORNER_RADIUS_DP));
         flight.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         flight.measure(View.MeasureSpec.makeMeasureSpec(cardWidth, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(cardHeight, View.MeasureSpec.EXACTLY));
@@ -1847,7 +1850,7 @@ public final class LauncherActivity extends Activity {
 
         Tile() {
             super(LauncherActivity.this);
-            setBackground(interactiveBackground(14));
+            setBackground(interactiveBackground(TILE_CORNER_RADIUS_DP));
             setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
 
             LinearLayout stack = new LinearLayout(LauncherActivity.this);
@@ -1859,6 +1862,11 @@ public final class LauncherActivity extends Activity {
 
             icon = new ImageView(LauncherActivity.this);
             icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            GradientDrawable iconOutline = new GradientDrawable();
+            iconOutline.setColor(Color.TRANSPARENT);
+            iconOutline.setCornerRadius(dp(TILE_CORNER_RADIUS_DP));
+            icon.setBackground(iconOutline);
+            icon.setClipToOutline(true);
             int iconSize = Math.min(dp(45), Math.round(cardHeight * 0.45f));
             stack.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
             name = label("", 14, TEXT_COLOR);

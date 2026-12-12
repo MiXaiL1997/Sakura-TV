@@ -1,6 +1,10 @@
-# New release 0.3
+# New release 0.3.1
 
 [Русский](CHANGELOG.md) · **English**
+
+- App icons in Favorites and the app catalog now use the same corner radius as their tiles.
+
+## 0.3
 
 - Press Down from the favorites row to open the catalog. Favorites move onto the panel at the top, and the other apps appear from below. Press Back to return to the home screen.
 - Pin up to five favorites. On first launch, **Добавить в избранное** (Add to favorites) opens a list where you can select your first app. Upgrading from 0.2 displays the first five saved favorites in their original order.
