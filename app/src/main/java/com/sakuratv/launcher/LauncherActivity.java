@@ -11,17 +11,24 @@ import android.app.Notification;
 import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -36,7 +43,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.service.notification.StatusBarNotification;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.util.LruCache;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -48,6 +59,7 @@ import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.AbsListView;
@@ -60,16 +72,19 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextClock;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 
 public final class LauncherActivity extends Activity {
     private static final int COLUMNS = 5;
@@ -83,15 +98,18 @@ public final class LauncherActivity extends Activity {
     private static final int FAVORITE_FLIGHT_MS = 360;
     private static final int TEXT_COLOR = 0xfffcf5f8;
     private static final int MUTED_COLOR = 0xffd0c8d3;
-    private static final int ACCENT = 0xffffc8d9;
     private static final float FOCUSED_SCALE = 1.045f;
     private static final int TILE_CORNER_RADIUS_DP = 14;
+    private static final float SIDE_PANEL_WIDTH = 0.32f;
+    private static final float SIDE_PANEL_RIGHT_MARGIN = 0.03f;
+    private static final float SIDE_PANEL_VERTICAL_MARGIN = 0.032f;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private final Map<String, AppCatalog.App> installed = new HashMap<>();
     private final Map<String, Tile> favoriteTiles = new HashMap<>();
     private final LruCache<String, Drawable.ConstantState> icons = new LruCache<>(64);
+    private final LruCache<Integer, Bitmap> wallpaperThumbnails = new LruCache<>(4);
     private final Runnable held = this::performHeldAction;
     private final Runnable refreshNetwork = this::updateNetworkIndicator;
     private final ConnectivityManager.NetworkCallback networkCallback =
@@ -119,6 +137,9 @@ public final class LauncherActivity extends Activity {
     };
 
     private FrameLayout content;
+    private ImageView wallpaperView;
+    private View wallpaperShade;
+    private LauncherAppearance.Wallpaper shownWallpaper;
     private LinearLayout homeDock;
     private FrameLayout catalogPanel;
     private View catalogBackdrop;
@@ -136,8 +157,10 @@ public final class LauncherActivity extends Activity {
     private ImageButton networkButton;
     private ConnectivityManager connectivity;
     private Dialog activeDialog;
+    private SettingsMenu settingsMenu;
     private SharedPreferences preferences;
     private Favorites favorites;
+    private LauncherAppearance appearance;
     private List<AppCatalog.App> apps = Collections.emptyList();
     private boolean appsLoaded;
     private boolean gridOpen;
@@ -163,6 +186,7 @@ public final class LauncherActivity extends Activity {
         super.onCreate(state);
         preferences = getSharedPreferences("launcher", MODE_PRIVATE);
         favorites = new Favorites(preferences);
+        appearance = new LauncherAppearance(preferences);
         showMobileApps = preferences.getBoolean(SHOW_MOBILE_APPS, false);
         if (state != null) {
             gridOpen = state.getBoolean("grid");
@@ -172,12 +196,14 @@ public final class LauncherActivity extends Activity {
         }
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xff101622);
-        root.addView(createWallpaper(), fillFrame());
-        View shade = new View(this);
-        shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0x220a1220, 0x080a1220, 0x980b101b}));
-        root.addView(shade, fillFrame());
+        root.setBackgroundColor(LauncherAppearance.SOLID_BACKGROUND);
+        wallpaperView = new ImageView(this);
+        wallpaperView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        wallpaperView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        root.addView(wallpaperView, fillFrame());
+        wallpaperShade = new View(this);
+        root.addView(wallpaperShade, fillFrame());
+        renderWallpaper();
         content = new FrameLayout(this);
         content.setClipChildren(false);
         root.addView(content, fillFrame());
@@ -217,6 +243,7 @@ public final class LauncherActivity extends Activity {
         super.onResume();
         hideSystemBars();
         loadApps(false);
+        if (settingsMenu != null) settingsMenu.refresh();
     }
 
     @Override protected void onPause() {
@@ -263,7 +290,7 @@ public final class LauncherActivity extends Activity {
         super.onNewIntent(intent);
         if (intent.hasCategory(Intent.CATEGORY_HOME)) {
             if (activeDialog != null) activeDialog.dismiss();
-            if (moving != null) finishMove(false);
+            if (moving != null) finishMove(false, null);
             if (gridOpen) closeCatalog();
         }
     }
@@ -343,7 +370,7 @@ public final class LauncherActivity extends Activity {
         }
     }
 
-    private void startMove(AppCatalog.App app) {
+    private void startMove(AppCatalog.App app, SettingsMenu settingsOrigin) {
         if (moving != null) return;
         List<AppCatalog.App> pinned = favorites.available(installed);
         if (pinned.size() < 2) {
@@ -354,9 +381,11 @@ public final class LauncherActivity extends Activity {
         int position = pinned.indexOf(app);
         if (tile == null || position < 0) return;
         rememberFavoriteFocus(app.id());
-        moving = new FavoriteMove(pinned, position, animationsEnabled() ? FOCUSED_SCALE : 1f);
+        moving = new FavoriteMove(pinned, position, animationsEnabled() ? FOCUSED_SCALE : 1f,
+                settingsOrigin);
         moveConfirmPressed = false;
         if (!gridOpen) setHomeActionsEnabled(false);
+        if (settingsOrigin != null) settingsOrigin.dialog.hide();
         tile.requestFocus();
         tile.showMoveGuides(moving);
     }
@@ -392,11 +421,18 @@ public final class LauncherActivity extends Activity {
     }
 
     private void finishMove(boolean save) {
+        finishMove(save, moving.settingsOrigin);
+    }
+
+    private void finishMove(boolean save, SettingsMenu settingsOrigin) {
+        AppCatalog.App app = moving.order.get(moving.position);
         if (save) favorites.reorder(moving.order);
         moving = null;
         moveConfirmPressed = false;
         clearPress();
+        if (settingsOrigin != null) homeFocusId = HOME_SETTINGS;
         renderScreen();
+        if (settingsOrigin != null) settingsOrigin.returnFromMove(app);
     }
 
     private void rememberFavoriteFocus(String appId) {
@@ -420,14 +456,15 @@ public final class LauncherActivity extends Activity {
                 boolean changed = !appsLoaded || !apps.equals(found);
                 appsLoaded = true;
                 if (!changed && !refreshIcons) return;
-                if (changed) {
-                    moving = null;
-                    moveConfirmPressed = false;
-                }
                 apps = found;
                 installed.clear();
                 for (AppCatalog.App app : apps) installed.put(app.id(), app);
-                renderScreen();
+                if (changed && moving != null) {
+                    finishMove(false);
+                } else {
+                    renderScreen();
+                    if (settingsMenu != null) settingsMenu.refresh();
+                }
             });
         });
     }
@@ -620,12 +657,39 @@ public final class LauncherActivity extends Activity {
         if (transition != null) transition.cancel();
     }
 
-    private ImageView createWallpaper() {
-        ImageView wallpaper = new ImageView(this);
-        wallpaper.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        wallpaper.setImageResource(R.drawable.sakura_wallpaper);
-        wallpaper.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        return wallpaper;
+    private void renderWallpaper() {
+        LauncherAppearance.Wallpaper wallpaper = appearance.wallpaper();
+        if (shownWallpaper != wallpaper) {
+            wallpaperView.setImageResource(wallpaper.drawable);
+            shownWallpaper = wallpaper;
+        }
+        int visibility = wallpaper.drawable == 0 ? View.GONE : View.VISIBLE;
+        wallpaperView.setVisibility(visibility);
+        wallpaperShade.setVisibility(visibility);
+        wallpaperShade.setBackground(paletteGradient(GradientDrawable.Orientation.TOP_BOTTOM,
+                appearance.dimming().colors));
+    }
+
+    private int accentColor() {
+        return appearance.accent().color;
+    }
+
+    private int paletteColor(int original) {
+        return appearance.accent().tint(original);
+    }
+
+    private int textColor() {
+        return paletteColor(TEXT_COLOR);
+    }
+
+    private int mutedColor() {
+        return paletteColor(MUTED_COLOR);
+    }
+
+    private GradientDrawable paletteGradient(GradientDrawable.Orientation orientation, int... originals) {
+        int[] colors = new int[originals.length];
+        for (int i = 0; i < originals.length; i++) colors[i] = paletteColor(originals[i]);
+        return new GradientDrawable(orientation, colors);
     }
 
     private View showHome() {
@@ -674,6 +738,7 @@ public final class LauncherActivity extends Activity {
     private void addCatalogArrow(LinearLayout dock) {
         ImageView arrow = new ImageView(this);
         arrow.setImageResource(R.drawable.catalog_chevron);
+        arrow.setImageTintList(ColorStateList.valueOf(accentColor()));
         arrow.setScaleType(ImageView.ScaleType.CENTER);
         arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(dp(54), dp(28));
@@ -687,7 +752,7 @@ public final class LauncherActivity extends Activity {
         Button tile = new Button(this);
         tile.setId(View.generateViewId());
         tile.setText(selectingFavorite ? R.string.choose_first_favorite : R.string.add_first_favorite);
-        tile.setTextColor(TEXT_COLOR);
+        tile.setTextColor(textColor());
         tile.setTextSize(15);
         tile.setAllCaps(false);
         tile.setMaxLines(2);
@@ -718,7 +783,7 @@ public final class LauncherActivity extends Activity {
 
     private void addHomeClock(FrameLayout home) {
         TextClock clock = new TextClock(this);
-        clock.setTextColor(TEXT_COLOR);
+        clock.setTextColor(textColor());
         clock.setTextSize(26);
         clock.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         clock.setFontFeatureSettings("tnum");
@@ -738,10 +803,10 @@ public final class LauncherActivity extends Activity {
     }
 
     private GradientDrawable homeControlBackground() {
-        GradientDrawable background = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[] {0xed24273a, 0xeb111522});
+        GradientDrawable background = paletteGradient(GradientDrawable.Orientation.TL_BR,
+                0xed24273a, 0xeb111522);
         background.setCornerRadius(dp(15));
-        background.setStroke(dp(1), 0x45d4bcd8);
+        background.setStroke(dp(1), paletteColor(0x45d4bcd8));
         return background;
     }
 
@@ -763,8 +828,8 @@ public final class LauncherActivity extends Activity {
 
         notificationsButton = addIconButton(toolbar, R.drawable.toolbar_bell, R.string.notifications,
                 2, v -> showNotifications());
-        settingsButton = addIconButton(toolbar, R.drawable.toolbar_settings, R.string.system_settings,
-                2, v -> openSystemSettings());
+        settingsButton = addIconButton(toolbar, R.drawable.toolbar_settings, R.string.launcher_settings,
+                2, v -> showLauncherSettings());
         for (View button : new View[] {networkButton, notificationsButton, settingsButton}) {
             button.setBackground(interactiveBackground(10, Color.TRANSPARENT, Color.TRANSPARENT));
         }
@@ -793,10 +858,17 @@ public final class LauncherActivity extends Activity {
     }
 
     private void openSystemSettings() {
-        try {
-            startActivity(new Intent(Settings.ACTION_SETTINGS));
-        } catch (ActivityNotFoundException | SecurityException error) {
+        if (!openSettingsScreen(Settings.ACTION_SETTINGS)) {
             notifyUser(getString(R.string.system_settings_unavailable));
+        }
+    }
+
+    private boolean openSettingsScreen(String action) {
+        try {
+            startActivity(new Intent(action));
+            return true;
+        } catch (ActivityNotFoundException | SecurityException ignored) {
+            return false;
         }
     }
 
@@ -813,30 +885,29 @@ public final class LauncherActivity extends Activity {
         notifyUser(getString(R.string.network_settings_unavailable));
     }
 
-    private void updateNetworkIndicator() {
-        if (networkButton == null) return;
+    private NetworkStatus networkStatus() {
         Network active = connectivity == null ? null : connectivity.getActiveNetwork();
         NetworkCapabilities capabilities = active == null ? null
                 : connectivity.getNetworkCapabilities(active);
-        int icon;
-        int description;
         if (capabilities == null
                 || !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-            icon = R.drawable.toolbar_offline;
-            description = R.string.network_offline;
-        } else if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
-            icon = R.drawable.toolbar_ethernet;
-            description = R.string.network_ethernet;
-        } else if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-            icon = R.drawable.toolbar_wifi;
-            description = R.string.network_wifi;
-        } else {
-            icon = R.drawable.toolbar_network;
-            description = R.string.network_connected;
+            return new NetworkStatus(R.drawable.toolbar_offline, R.string.network_offline);
         }
-        networkButton.setImageResource(icon);
+        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+            return new NetworkStatus(R.drawable.toolbar_ethernet, R.string.network_ethernet);
+        }
+        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+            return new NetworkStatus(R.drawable.toolbar_wifi, R.string.network_wifi);
+        }
+        return new NetworkStatus(R.drawable.toolbar_network, R.string.network_connected);
+    }
+
+    private void updateNetworkIndicator() {
+        if (networkButton == null) return;
+        NetworkStatus status = networkStatus();
+        networkButton.setImageResource(status.icon);
         networkButton.setContentDescription(
-                getString(R.string.network_settings_status, getString(description)));
+                getString(R.string.network_settings_status, getString(status.description)));
     }
 
     private List<View> addFavoriteRow(LinearLayout parent, List<AppCatalog.App> pinned) {
@@ -893,7 +964,7 @@ public final class LauncherActivity extends Activity {
         FrameLayout layer = new FrameLayout(this);
         catalogPanel = layer;
         catalogBackdrop = new View(this);
-        catalogBackdrop.setBackgroundColor(0xcc0f1422);
+        catalogBackdrop.setBackgroundColor(paletteColor(0xcc0f1422));
         catalogBackdrop.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         layer.addView(catalogBackdrop, fillFrame());
         layer.setClipChildren(false);
@@ -912,7 +983,7 @@ public final class LauncherActivity extends Activity {
         filter.setText(R.string.app_filter);
         filter.setTextSize(13);
         filter.setAllCaps(false);
-        filter.setTextColor(MUTED_COLOR);
+        filter.setTextColor(mutedColor());
         filter.setMinHeight(0);
         filter.setPadding(dp(14), 0, dp(14), 0);
         filter.setStateListAnimator(null);
@@ -945,7 +1016,7 @@ public final class LauncherActivity extends Activity {
         if (listed.isEmpty()) {
             if (pinned.isEmpty()) {
                 catalogBody.addView(label(getString(appsLoaded ? R.string.no_apps : R.string.loading),
-                        17, MUTED_COLOR), gridPosition);
+                        17, mutedColor()), gridPosition);
             }
             Tile favorite = favoriteTiles.get(selectionId);
             int column = Math.max(0, Math.min(openingColumn, topRow.size() - 1));
@@ -963,7 +1034,7 @@ public final class LauncherActivity extends Activity {
         tray.setClipToPadding(false);
         int padding = dp(10);
         tray.setPadding(padding, padding, padding, padding);
-        tray.setBackground(surface(0x35716083, 0x57dfb4d2, 18));
+        tray.setBackground(surface(paletteColor(0x35716083), paletteColor(0x57dfb4d2), 18));
         LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(-1, cardHeight + padding * 2);
         position.setMarginStart(-padding);
         position.setMarginEnd(-padding);
@@ -976,7 +1047,7 @@ public final class LauncherActivity extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         panel.addView(header, new LinearLayout.LayoutParams(-1, -2));
-        TextView title = label(getString(titleId), titleSize, TEXT_COLOR);
+        TextView title = label(getString(titleId), titleSize, textColor());
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
 
@@ -992,7 +1063,7 @@ public final class LauncherActivity extends Activity {
         button.setContentDescription(getString(description));
         button.setImageTintList(new ColorStateList(
                 new int[][] {{android.R.attr.state_focused}, {}},
-                new int[] {ACCENT, TEXT_COLOR}));
+                new int[] {accentColor(), textColor()}));
         button.setPadding(0, 0, 0, 0);
         button.setStateListAnimator(null);
         button.setBackground(interactiveBackground(12));
@@ -1064,8 +1135,10 @@ public final class LauncherActivity extends Activity {
     private void showFilter() {
         if (!gridOpen || moving != null || changingFavorite) return;
         List<PanelOption> choices = new ArrayList<>();
-        choices.add(new PanelOption(getString(R.string.tv_only), () -> setMobileFilter(false)));
-        choices.add(new PanelOption(getString(R.string.tv_and_mobile), () -> setMobileFilter(true)));
+        choices.add(new PanelOption(getString(R.string.tv_only), R.drawable.menu_tv,
+                () -> setMobileFilter(false)));
+        choices.add(new PanelOption(getString(R.string.tv_and_mobile), R.drawable.menu_tv_mobile,
+                () -> setMobileFilter(true)));
         showPanel(getString(R.string.app_filter), choices, showMobileApps ? 1 : 0,
                 KeyEvent.KEYCODE_UNKNOWN);
     }
@@ -1080,21 +1153,24 @@ public final class LauncherActivity extends Activity {
     private void showAppMenu(AppCatalog.App app, boolean inFavorites, int openingKey) {
         if (openingCatalog || closingCatalog || changingFavorite) return;
         List<PanelOption> actions = new ArrayList<>();
-        actions.add(new PanelOption(getString(R.string.open_app), () -> launchApp(app)));
+        actions.add(new PanelOption(getString(R.string.open_app), R.drawable.menu_play, () -> launchApp(app)));
         if (favorites.contains(app)) {
-            actions.add(new PanelOption(getString(R.string.remove_favorite), () -> toggleFavorite(app)));
+            actions.add(new PanelOption(getString(R.string.remove_favorite), R.drawable.menu_favorite_remove,
+                    () -> toggleFavorite(app)));
         } else if (favorites.isFull(installed)) {
-            actions.add(new PanelOption(favoritesFullMessage(), null));
+            actions.add(new PanelOption(favoritesFullMessage(), R.drawable.menu_favorite, null));
         } else {
-            actions.add(new PanelOption(getString(R.string.add_favorite), () -> toggleFavorite(app)));
+            actions.add(new PanelOption(getString(R.string.add_favorite), R.drawable.menu_favorite_add,
+                    () -> toggleFavorite(app)));
         }
         if (inFavorites) {
-            actions.add(new PanelOption(getString(R.string.reorder_favorites), () -> startMove(app)));
+            actions.add(new PanelOption(getString(R.string.reorder_favorites), R.drawable.menu_reorder,
+                    () -> startMove(app, null)));
         }
-        actions.add(new PanelOption(getString(R.string.app_info),
+        actions.add(new PanelOption(getString(R.string.app_info), R.drawable.menu_info,
                 () -> showPackageScreen(app, Settings.ACTION_APPLICATION_DETAILS_SETTINGS)));
         if (!app.builtIn) {
-            actions.add(new PanelOption(getString(R.string.uninstall_app),
+            actions.add(new PanelOption(getString(R.string.uninstall_app), R.drawable.menu_delete,
                     () -> showPackageScreen(app, Intent.ACTION_DELETE)));
         }
         showPanel(app.label, actions, -1, openingKey);
@@ -1103,22 +1179,19 @@ public final class LauncherActivity extends Activity {
     private void showPanel(String title, List<PanelOption> options, int checked, int openingKey) {
         Dialog dialog = createSideDialog(openingKey, null);
         if (dialog == null) return;
-        LinearLayout body = setSideContent(dialog, title, Gravity.CENTER_VERTICAL);
+        LinearLayout body = setSideContent(dialog, title);
         Button initialFocus = null;
         for (int i = 0; i < options.size(); i++) {
             PanelOption option = options.get(i);
-            Button button = new Button(this);
-            button.setText(i == checked ? "\u2713  " + option.label : option.label);
-            button.setTextColor(i == checked ? ACCENT : TEXT_COLOR);
-            button.setTextSize(16);
-            button.setAllCaps(false);
-            button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-            button.setPadding(dp(15), dp(8), dp(15), dp(8));
-            button.setMinHeight(dp(47));
-            button.setStateListAnimator(null);
-            button.setBackground(interactiveBackground(12));
+            boolean selected = i == checked;
+            int accent = accentColor();
+            Drawable icon = panelIcon(option.icon, 22, selected ? accent : mutedColor());
+            Drawable check = selected ? panelIcon(R.drawable.menu_check, 18, accent) : null;
+            Button button = stylePanelRow(new Button(this), option.label, icon, check, selected ? accent : textColor(),
+                    checked >= 0 ? 56 : 48);
+            if (selected) button.setContentDescription(getString(R.string.filter_selected, option.label));
             if (option.action == null) {
-                button.setTextColor(MUTED_COLOR);
+                button.setTextColor(mutedColor());
                 button.setEnabled(false);
             } else {
                 button.setOnClickListener(v -> {
@@ -1135,11 +1208,34 @@ public final class LauncherActivity extends Activity {
         if (initialFocus != null) initialFocus.requestFocus();
     }
 
+    private Button stylePanelRow(Button button, CharSequence title, Drawable icon, Drawable endIcon,
+            int color, int minHeight) {
+        button.setText(title);
+        button.setTextColor(color);
+        button.setTextSize(16);
+        button.setAllCaps(false);
+        button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        button.setPaddingRelative(dp(15), dp(8), dp(15), dp(8));
+        button.setMinHeight(dp(minHeight));
+        button.setCompoundDrawablePadding(dp(12));
+        button.setCompoundDrawablesRelative(icon, null, endIcon, null);
+        button.setStateListAnimator(null);
+        button.setBackground(interactiveBackground(12));
+        return button;
+    }
+
+    private Drawable panelIcon(int resource, int size, int tint) {
+        Drawable icon = getDrawable(resource).mutate();
+        icon.setBounds(0, 0, dp(size), dp(size));
+        icon.setTint(tint);
+        return icon;
+    }
+
     private void showNotifications() {
         Dialog dialog = createSideDialog(KeyEvent.KEYCODE_UNKNOWN,
                 () -> LauncherNotifications.observe(null));
         if (dialog == null) return;
-        LinearLayout body = setSideContent(dialog, getString(R.string.notifications), Gravity.TOP);
+        LinearLayout body = setSideContent(dialog, getString(R.string.notifications));
         LinearLayout entries = new LinearLayout(this);
         entries.setOrientation(LinearLayout.VERTICAL);
         body.addView(entries, new LinearLayout.LayoutParams(-1, -2));
@@ -1176,6 +1272,11 @@ public final class LauncherActivity extends Activity {
                     ? R.string.notifications_connecting : R.string.notifications_empty);
             return;
         }
+        showNotificationCards(dialog, entries, notifications, selectedKey);
+    }
+
+    private void showNotificationCards(Dialog dialog, LinearLayout entries,
+            StatusBarNotification[] notifications, Object selectedKey) {
         View initialFocus = null;
         for (StatusBarNotification notification : notifications) {
             View card = notificationCard(dialog, notification);
@@ -1188,7 +1289,7 @@ public final class LauncherActivity extends Activity {
     }
 
     private void addNotificationStatus(LinearLayout entries, int textId) {
-        TextView status = label(getString(textId), 16, MUTED_COLOR);
+        TextView status = label(getString(textId), 16, mutedColor());
         LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(-1, -2);
         position.bottomMargin = dp(14);
         entries.addView(status, position);
@@ -1196,11 +1297,15 @@ public final class LauncherActivity extends Activity {
 
     private View notificationCard(Dialog dialog, StatusBarNotification item) {
         String appName = item.getPackageName();
+        Drawable sourceIcon;
         try {
             PackageManager packages = getPackageManager();
-            appName = packages.getApplicationLabel(packages.getApplicationInfo(appName, 0)).toString();
+            ApplicationInfo source = packages.getApplicationInfo(appName, 0);
+            appName = packages.getApplicationLabel(source).toString();
+            sourceIcon = packages.getApplicationIcon(source);
         } catch (PackageManager.NameNotFoundException ignored) {
-            // Some packages that post notifications aren't visible in the launcher catalog.
+            sourceIcon = getDrawable(R.drawable.toolbar_bell).mutate();
+            sourceIcon.setTint(mutedColor());
         }
         Notification notification = item.getNotification();
         Bundle extras = notification.extras;
@@ -1211,18 +1316,30 @@ public final class LauncherActivity extends Activity {
         }
 
         LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
+        card.setOrientation(LinearLayout.HORIZONTAL);
         card.setPadding(dp(15), dp(10), dp(15), dp(10));
         card.setBackground(interactiveBackground(12));
         card.setTag(item.getKey());
         card.setFocusable(true);
-        card.addView(notificationLine(appName, 13, MUTED_COLOR, 1));
+        ImageView icon = new ImageView(this);
+        icon.setImageDrawable(sourceIcon);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams iconPosition = new LinearLayout.LayoutParams(dp(24), dp(24));
+        iconPosition.topMargin = dp(2);
+        iconPosition.setMarginEnd(dp(12));
+        card.addView(icon, iconPosition);
+
+        LinearLayout message = new LinearLayout(this);
+        message.setOrientation(LinearLayout.VERTICAL);
+        card.addView(message, new LinearLayout.LayoutParams(0, -2, 1));
+        message.addView(notificationLine(appName, 13, mutedColor(), 1));
         if (!TextUtils.isEmpty(title)) {
-            TextView heading = notificationLine(title, 16, TEXT_COLOR, 2);
+            TextView heading = notificationLine(title, 16, textColor(), 2);
             heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            card.addView(heading);
+            message.addView(heading);
         }
-        if (!TextUtils.isEmpty(text)) card.addView(notificationLine(text, 14, MUTED_COLOR, 4));
+        if (!TextUtils.isEmpty(text)) message.addView(notificationLine(text, 14, mutedColor(), 4));
         PendingIntent action = notification.contentIntent;
         if (action != null) {
             card.setOnClickListener(v -> {
@@ -1244,9 +1361,9 @@ public final class LauncherActivity extends Activity {
         return line;
     }
 
-    private Dialog createSideDialog(int openingKey, Runnable onDismiss) {
+    private SideDialog createSideDialog(int openingKey, Runnable onDismiss) {
         if (activeDialog != null) return null;
-        Dialog dialog = new SideDialog(openingKey);
+        SideDialog dialog = new SideDialog(openingKey);
         activeDialog = dialog;
         dialog.setOnDismissListener(ignored -> {
             if (activeDialog == dialog) activeDialog = null;
@@ -1256,41 +1373,441 @@ public final class LauncherActivity extends Activity {
         Window window = dialog.getWindow();
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         window.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        WindowManager.LayoutParams position = window.getAttributes();
+        position.x = Math.round(content.getWidth() * SIDE_PANEL_RIGHT_MARGIN);
+        window.setAttributes(position);
         if (!animationsEnabled()) window.setWindowAnimations(0);
         return dialog;
     }
 
-    private LinearLayout setSideContent(Dialog dialog, String title, int gravity) {
+    private LinearLayout setSideContent(Dialog dialog, String title) {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setFocusable(false);
-        scroll.setVerticalScrollBarEnabled(false);
-        GradientDrawable rail = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[] {0xff272437, 0xff151b2a});
-        int radius = dp(26);
-        rail.setCornerRadii(new float[] {radius, radius, 0, 0, 0, 0, radius, radius});
-        rail.setStroke(dp(1), 0x77917f9d);
+        GradientDrawable rail = paletteGradient(GradientDrawable.Orientation.TL_BR,
+                0xff272437, 0xff151b2a);
+        rail.setCornerRadius(dp(22));
+        rail.setStroke(dp(1), paletteColor(0x77917f9d));
         scroll.setBackground(rail);
+        scroll.setClipToOutline(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            GradientDrawable thumb = surface(paletteColor(0xcc917f9d), Color.TRANSPARENT, 2);
+            thumb.setSize(dp(4), dp(12));
+            scroll.setVerticalScrollbarThumbDrawable(thumb);
+        }
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setGravity(gravity);
-        body.setPadding(dp(26), dp(24), dp(26), dp(24));
+        body.setPadding(dp(24), dp(26), dp(24), dp(26));
         scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
-        TextView heading = label(title, 28, TEXT_COLOR);
+        TextView heading = label(title, 24, textColor());
         heading.setMaxLines(2);
         heading.setEllipsize(TextUtils.TruncateAt.END);
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        LinearLayout.LayoutParams headingPosition = new LinearLayout.LayoutParams(-1, -2);
-        headingPosition.bottomMargin = dp(22);
-        body.addView(heading, headingPosition);
+        body.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(paletteColor(0x73917f9d));
+        divider.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams dividerPosition = new LinearLayout.LayoutParams(-1, dp(1));
+        dividerPosition.topMargin = dp(10);
+        dividerPosition.bottomMargin = dp(12);
+        body.addView(divider, dividerPosition);
         dialog.setContentView(scroll);
         return body;
     }
 
     private void displaySideDialog(Dialog dialog) {
+        int width = Math.round(content.getWidth() * SIDE_PANEL_WIDTH);
+        int verticalMargin = Math.round(content.getHeight() * SIDE_PANEL_VERTICAL_MARGIN);
+        dialog.getWindow().setLayout(width, content.getHeight() - 2 * verticalMargin);
         dialog.show();
-        dialog.getWindow().setLayout(Math.min(dp(410), Math.round(content.getWidth() * 0.43f)), -1);
+    }
+
+    private void showLauncherSettings() {
+        SideDialog dialog = createSideDialog(KeyEvent.KEYCODE_UNKNOWN, () -> settingsMenu = null);
+        if (dialog == null) return;
+        homeFocusId = HOME_SETTINGS;
+        settingsMenu = new SettingsMenu(dialog);
+        settingsMenu.open(getString(R.string.launcher_settings), settingsMenu::mainRows);
+        displaySideDialog(dialog);
+        settingsMenu.focus();
+    }
+
+    private String currentHomeLabel() {
+        PackageManager packages = getPackageManager();
+        ResolveInfo home = packages.resolveActivity(new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY);
+        if (home == null || home.activityInfo == null || "android".equals(home.activityInfo.packageName)) {
+            return getString(R.string.default_home_unknown);
+        }
+        return home.loadLabel(packages).toString();
+    }
+
+    private boolean homeServiceEnabled() {
+        String services = Settings.Secure.getString(getContentResolver(),
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        if (TextUtils.isEmpty(services)) return false;
+        ComponentName homeService = new ComponentName(this, HomeRedirectService.class);
+        for (String service : services.split(":")) {
+            if (homeService.equals(ComponentName.unflattenFromString(service))) return true;
+        }
+        return false;
+    }
+
+    private String notificationPermissionStatus() {
+        return getString(LauncherNotifications.hasAccess(this)
+                ? R.string.notification_permission_granted : R.string.notification_permission_missing);
+    }
+
+    private final class SettingsMenu {
+        private final SideDialog dialog;
+        private final List<SettingsPage> pages = new ArrayList<>();
+        private Button focusRow;
+
+        SettingsMenu(SideDialog dialog) {
+            this.dialog = dialog;
+            dialog.backAction = this::back;
+        }
+
+        void open(String title, Supplier<List<SettingsItem>> items) {
+            pages.add(new SettingsPage(title, items));
+            render();
+        }
+
+        void back() {
+            if (pages.size() == 1) {
+                dialog.dismiss();
+                return;
+            }
+            pages.remove(pages.size() - 1);
+            render();
+        }
+
+        void refresh() {
+            if (dialog.isShowing()) render();
+        }
+
+        void returnFromMove(AppCatalog.App app) {
+            if (installed.containsKey(app.id())) render();
+            else back();
+            dialog.show();
+            focus();
+        }
+
+        void focus() {
+            if (focusRow != null) focusRow.requestFocus();
+        }
+
+        private void render() {
+            SettingsPage page = pages.get(pages.size() - 1);
+            String previousFocus = page.focusKey;
+            LinearLayout body = setSideContent(dialog, page.title);
+            focusRow = null;
+            Button firstAction = null;
+            List<SettingsItem> rows = page.items.get();
+            for (int i = 0; i < rows.size(); i++) {
+                SettingsItem row = rows.get(i);
+                boolean actionable = row.action != null;
+                Drawable check = row.selected ? panelIcon(R.drawable.menu_check, 18, accentColor()) : null;
+                int labelColor = row.selected ? accentColor()
+                        : actionable || row.detail != null ? textColor() : mutedColor();
+                Button control = row.switchChecked == null ? new Button(LauncherActivity.this)
+                        : appearanceSwitch(row.switchChecked);
+                Button button = stylePanelRow(control, rowText(row), row.icon, check, labelColor, 48);
+                if (row.selected) button.setContentDescription(getString(R.string.filter_selected, row.label));
+                button.setFocusable(actionable);
+                if (actionable) {
+                    if (firstAction == null) firstAction = button;
+                    if (row.key.equals(previousFocus)) focusRow = button;
+                    button.setOnFocusChangeListener((view, focused) -> {
+                        if (focused && dialog.getCurrentFocus() == view) page.focusKey = row.key;
+                    });
+                    button.setOnClickListener(view -> {
+                        page.focusKey = row.key;
+                        row.action.run();
+                    });
+                } else {
+                    button.setClickable(false);
+                }
+                LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(-1, -2);
+                if (i > 0) position.topMargin = dp(6);
+                body.addView(button, position);
+            }
+            if (focusRow == null) focusRow = firstAction;
+            focus();
+        }
+
+        private CharSequence rowText(SettingsItem row) {
+            if (row.detail == null) return row.label;
+            int detailStart = row.label.length() + 1;
+            SpannableString text = new SpannableString(row.label + "\n" + row.detail);
+            text.setSpan(new RelativeSizeSpan(0.78f), detailStart, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            text.setSpan(new ForegroundColorSpan(mutedColor()), detailStart, text.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            return text;
+        }
+
+        private SettingsItem item(int name, int icon, String detail, Runnable action) {
+            return new SettingsItem(Integer.toString(name), getString(name), panelIcon(icon, 22, mutedColor()),
+                    detail, action);
+        }
+
+        private SettingsItem appItem(AppCatalog.App app, Runnable action) {
+            Drawable icon = appIcon(app);
+            icon.setBounds(0, 0, dp(22), dp(22));
+            return new SettingsItem(app.id(), app.label, icon, null, action);
+        }
+
+        List<SettingsItem> mainRows() {
+            NetworkStatus network = networkStatus();
+            return Arrays.asList(
+                    item(R.string.android_tv_settings, R.drawable.toolbar_settings, null,
+                            LauncherActivity.this::openSystemSettings),
+                    item(R.string.appearance_settings, R.drawable.menu_appearance, null,
+                            () -> open(getString(R.string.appearance_settings), this::appearanceRows)),
+                    item(R.string.favorites_settings, R.drawable.menu_favorite, getString(R.string.favorites_count,
+                                    favorites.available(installed).size(), Favorites.MAX_APPS),
+                            () -> open(getString(R.string.favorites_settings), this::favoriteRows)),
+                    item(R.string.home_settings, R.drawable.menu_home, getString(homeServiceEnabled()
+                                    ? R.string.home_service_enabled : R.string.home_service_disabled),
+                            () -> open(getString(R.string.home_settings), this::homeRows)),
+                    item(R.string.notifications, R.drawable.toolbar_bell, notificationPermissionStatus(),
+                            () -> open(getString(R.string.notifications), this::notificationRows)),
+                    item(R.string.network_menu, network.icon, getString(network.description),
+                            LauncherActivity.this::openNetworkSettings),
+                    item(R.string.about_launcher, R.drawable.menu_info, null,
+                            () -> open(getString(R.string.about_launcher), this::aboutRows)));
+        }
+
+        private List<SettingsItem> appearanceRows() {
+            return Arrays.asList(
+                    item(R.string.wallpaper_settings, R.drawable.menu_appearance,
+                            getString(appearance.wallpaper().label),
+                            () -> open(getString(R.string.wallpaper_settings), this::wallpaperRows)),
+                    item(R.string.dimming_settings, R.drawable.menu_dimming,
+                            getString(appearance.dimming().label),
+                            () -> open(getString(R.string.dimming_settings), this::dimmingRows)),
+                    item(R.string.accent_settings, R.drawable.menu_palette,
+                            getString(appearance.automatic() ? R.string.accent_automatic : appearance.accent().label),
+                            () -> open(getString(R.string.accent_settings), this::accentRows)));
+        }
+
+        private List<SettingsItem> wallpaperRows() {
+            List<SettingsItem> rows = new ArrayList<>();
+            for (LauncherAppearance.Wallpaper wallpaper : LauncherAppearance.Wallpaper.values()) {
+                rows.add(new SettingsItem(wallpaper.name(), getString(wallpaper.label), wallpaperThumbnail(wallpaper),
+                        null, () -> {
+                            appearance.setWallpaper(wallpaper);
+                            applyAppearance();
+                        }, wallpaper == appearance.wallpaper(), null));
+            }
+            return rows;
+        }
+
+        private List<SettingsItem> dimmingRows() {
+            List<SettingsItem> rows = new ArrayList<>();
+            for (LauncherAppearance.Dimming dimming : LauncherAppearance.Dimming.values()) {
+                rows.add(new SettingsItem(dimming.name(), getString(dimming.label),
+                        panelIcon(dimming.icon, 22, mutedColor()), null, () -> {
+                            appearance.setDimming(dimming);
+                            applyAppearance();
+                        }, dimming == appearance.dimming(), null));
+            }
+            return rows;
+        }
+
+        private List<SettingsItem> accentRows() {
+            List<SettingsItem> rows = new ArrayList<>();
+            rows.add(new SettingsItem("automatic", getString(R.string.accent_automatic),
+                    panelIcon(R.drawable.menu_palette, 22, mutedColor()), getString(appearance.accent().label), () -> {
+                        appearance.setAutomatic(!appearance.automatic());
+                        applyAppearance();
+                    }, false, appearance.automatic()));
+            if (!appearance.automatic()) {
+                for (LauncherAppearance.Accent accent : LauncherAppearance.Accent.values()) {
+                    Drawable swatch = surface(accent.color, Color.TRANSPARENT, 11);
+                    swatch.setBounds(0, 0, dp(22), dp(22));
+                    rows.add(new SettingsItem(accent.name(), getString(accent.label), swatch, null, () -> {
+                        appearance.setManualAccent(accent);
+                        applyAppearance();
+                    }, accent == appearance.accent(), null));
+                }
+            }
+            return rows;
+        }
+
+        private Switch appearanceSwitch(boolean checked) {
+            Switch control = new Switch(LauncherActivity.this);
+            control.setShowText(false);
+            control.setSwitchPadding(dp(12));
+            control.setChecked(checked);
+            int accent = accentColor();
+            int[][] states = {{android.R.attr.state_checked}, {}};
+            control.setThumbTintList(new ColorStateList(states, new int[] {accent, mutedColor()}));
+            control.setTrackTintList(new ColorStateList(states,
+                    new int[] {0x78000000 | (accent & 0x00ffffff), paletteColor(0x605e6a84)}));
+            return control;
+        }
+
+        private Drawable wallpaperThumbnail(LauncherAppearance.Wallpaper wallpaper) {
+            Drawable thumbnail;
+            if (wallpaper.drawable == 0) {
+                thumbnail = surface(LauncherAppearance.SOLID_BACKGROUND, paletteColor(0x5074809a), 4);
+            } else {
+                Bitmap bitmap = wallpaperThumbnails.get(wallpaper.drawable);
+                if (bitmap == null) {
+                    BitmapFactory.Options options = new BitmapFactory.Options();
+                    options.inSampleSize = 8;
+                    bitmap = BitmapFactory.decodeResource(getResources(), wallpaper.drawable, options);
+                    wallpaperThumbnails.put(wallpaper.drawable, bitmap);
+                }
+                BitmapDrawable image = new BitmapDrawable(getResources(), bitmap);
+                image.setFilterBitmap(true);
+                thumbnail = image;
+            }
+            thumbnail.setBounds(0, 0, dp(48), dp(27));
+            return thumbnail;
+        }
+
+        private void applyAppearance() {
+            renderWallpaper();
+            renderScreen();
+            render();
+        }
+
+        private List<SettingsItem> favoriteRows() {
+            List<SettingsItem> rows = new ArrayList<>();
+            for (AppCatalog.App app : favorites.available(installed)) {
+                rows.add(appItem(app, () -> open(app.label, () -> favoriteActions(app))));
+            }
+            if (favorites.isFull(installed)) {
+                rows.add(new SettingsItem("favorites-full", favoritesFullMessage(),
+                        panelIcon(R.drawable.menu_favorite, 22, mutedColor()), null, null));
+            } else {
+                rows.add(item(R.string.add_favorite_settings, R.drawable.menu_favorite_add, null,
+                        () -> open(getString(R.string.add_favorite_settings), this::favoritePicker)));
+            }
+            return rows;
+        }
+
+        private List<SettingsItem> favoriteActions(AppCatalog.App app) {
+            if (!installed.containsKey(app.id()) || !favorites.contains(app)) return Collections.emptyList();
+            return Arrays.asList(
+                    item(R.string.reorder_favorites, R.drawable.menu_reorder, null, () -> startMove(app, this)),
+                    item(R.string.remove_favorite, R.drawable.menu_favorite_remove, null, () -> {
+                        favorites.remove(app);
+                        renderScreen();
+                        back();
+                    }));
+        }
+
+        private List<SettingsItem> favoritePicker() {
+            List<SettingsItem> rows = new ArrayList<>();
+            for (AppCatalog.App app : apps) {
+                if (!favorites.contains(app) && (showMobileApps || app.supportsTv())) {
+                    rows.add(appItem(app, () -> {
+                        if (!installed.containsKey(app.id())) {
+                            refresh();
+                            return;
+                        }
+                        if (!favorites.add(app, installed)) {
+                            notifyUser(favoritesFullMessage());
+                            back();
+                            return;
+                        }
+                        renderScreen();
+                        back();
+                    }));
+                }
+            }
+            if (rows.isEmpty()) rows.add(item(appsLoaded ? R.string.no_apps : R.string.loading,
+                    R.drawable.menu_info, null, null));
+            return rows;
+        }
+
+        private List<SettingsItem> homeRows() {
+            return Arrays.asList(
+                    item(R.string.default_home_app, R.drawable.menu_home, null, () -> {
+                        if (!openSettingsScreen(Settings.ACTION_HOME_SETTINGS)
+                                && !openSettingsScreen(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) {
+                            openSystemSettings();
+                        }
+                    }),
+                    item(R.string.home_service_status, R.drawable.toolbar_settings, getString(homeServiceEnabled()
+                            ? R.string.service_enabled : R.string.service_disabled), () -> {
+                        if (!openSettingsScreen(Settings.ACTION_ACCESSIBILITY_SETTINGS)) openSystemSettings();
+                    }),
+                    item(R.string.home_route, R.drawable.menu_info, currentHomeLabel(), null));
+        }
+
+        private List<SettingsItem> notificationRows() {
+            return Collections.singletonList(item(R.string.notification_permission, R.drawable.toolbar_bell,
+                    notificationPermissionStatus(), () -> {
+                        if (!openSettingsScreen(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) {
+                            notifyUser(getString(R.string.notification_access_unavailable));
+                        }
+                    }));
+        }
+
+        private List<SettingsItem> aboutRows() {
+            try {
+                PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+                long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                        ? info.getLongVersionCode() : info.versionCode;
+                return Arrays.asList(
+                        item(R.string.version_label, R.drawable.menu_info, info.versionName, null),
+                        item(R.string.build_label, R.drawable.menu_info, Long.toString(code), null));
+            } catch (PackageManager.NameNotFoundException ignored) {
+                return Collections.emptyList();
+            }
+        }
+    }
+
+    private static final class SettingsPage {
+        final String title;
+        final Supplier<List<SettingsItem>> items;
+        String focusKey;
+
+        SettingsPage(String title, Supplier<List<SettingsItem>> items) {
+            this.title = title;
+            this.items = items;
+        }
+    }
+
+    private static final class SettingsItem {
+        final String key;
+        final String label;
+        final Drawable icon;
+        final String detail;
+        final Runnable action;
+        final boolean selected;
+        final Boolean switchChecked;
+
+        SettingsItem(String key, String label, Drawable icon, String detail, Runnable action) {
+            this(key, label, icon, detail, action, false, null);
+        }
+
+        SettingsItem(String key, String label, Drawable icon, String detail, Runnable action,
+                boolean selected, Boolean switchChecked) {
+            this.key = key;
+            this.label = label;
+            this.icon = icon;
+            this.detail = detail;
+            this.action = action;
+            this.selected = selected;
+            this.switchChecked = switchChecked;
+        }
+    }
+
+    private static final class NetworkStatus {
+        final int icon;
+        final int description;
+
+        NetworkStatus(int icon, int description) {
+            this.icon = icon;
+            this.description = description;
+        }
     }
 
     private void showPackageScreen(AppCatalog.App app, String action) {
@@ -1420,7 +1937,7 @@ public final class LauncherActivity extends Activity {
         int top = from[1] - origin[1];
         Tile flight = new Tile();
         flight.bind(app, false);
-        flight.setBackground(surface(0xff323045, ACCENT, TILE_CORNER_RADIUS_DP));
+        flight.setBackground(surface(paletteColor(0xff323045), accentColor(), TILE_CORNER_RADIUS_DP));
         flight.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         flight.measure(View.MeasureSpec.makeMeasureSpec(cardWidth, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(cardHeight, View.MeasureSpec.EXACTLY));
@@ -1544,10 +2061,10 @@ public final class LauncherActivity extends Activity {
     private Drawable interactiveBackground(int radius, int fill, int edge) {
         StateListDrawable background = new StateListDrawable();
         background.addState(new int[] {android.R.attr.state_focused},
-                surface(0xff323045, ACCENT, radius));
+                surface(paletteColor(0xff323045), accentColor(), radius));
         background.addState(new int[] {android.R.attr.state_selected},
-                surface(0xff323045, ACCENT, radius));
-        background.addState(new int[0], surface(fill, edge, radius));
+                surface(paletteColor(0xff323045), accentColor(), radius));
+        background.addState(new int[0], surface(paletteColor(fill), paletteColor(edge), radius));
         return background;
     }
 
@@ -1562,12 +2079,14 @@ public final class LauncherActivity extends Activity {
     private static final class FavoriteMove {
         final List<AppCatalog.App> order;
         final float tileScale;
+        final SettingsMenu settingsOrigin;
         int position;
 
-        FavoriteMove(List<AppCatalog.App> order, int position, float tileScale) {
+        FavoriteMove(List<AppCatalog.App> order, int position, float tileScale, SettingsMenu settingsOrigin) {
             this.order = order;
             this.position = position;
             this.tileScale = tileScale;
+            this.settingsOrigin = settingsOrigin;
         }
 
         int destination(int key) {
@@ -1584,10 +2103,12 @@ public final class LauncherActivity extends Activity {
 
     private static final class PanelOption {
         final String label;
+        final int icon;
         final Runnable action;
 
-        PanelOption(String label, Runnable action) {
+        PanelOption(String label, int icon, Runnable action) {
             this.label = label;
+            this.icon = icon;
             this.action = action;
         }
     }
@@ -1607,11 +2128,17 @@ public final class LauncherActivity extends Activity {
     private final class SideDialog extends Dialog {
         private final int openingKey;
         private boolean heldKeyPending;
+        private Runnable backAction;
 
         SideDialog(int openingKey) {
             super(LauncherActivity.this, R.style.SidePanelDialog);
             this.openingKey = openingKey;
             heldKeyPending = openingKey != KeyEvent.KEYCODE_UNKNOWN;
+        }
+
+        @Override public void onBackPressed() {
+            if (backAction == null) super.onBackPressed();
+            else backAction.run();
         }
 
         @Override public boolean dispatchKeyEvent(KeyEvent event) {
@@ -1807,6 +2334,7 @@ public final class LauncherActivity extends Activity {
     }
 
     private final class TileScrollbar extends View {
+        private final int trackColor = paletteColor(0x50677897);
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private float fraction;
         private float visiblePortion;
@@ -1834,9 +2362,9 @@ public final class LauncherActivity extends Activity {
             float radius = getWidth() / 2f;
             float length = Math.min(getHeight(), Math.max(dp(20), getHeight() * visiblePortion));
             float top = (getHeight() - length) * fraction;
-            paint.setColor(0x50677897);
+            paint.setColor(trackColor);
             canvas.drawRoundRect(0, 0, getWidth(), getHeight(), radius, radius, paint);
-            paint.setColor(0xd9ffc8d9);
+            paint.setColor(0xd9000000 | (accentColor() & 0x00ffffff));
             canvas.drawRoundRect(0, top, getWidth(), top + length, radius, radius, paint);
         }
     }
@@ -1851,6 +2379,11 @@ public final class LauncherActivity extends Activity {
         Tile() {
             super(LauncherActivity.this);
             setBackground(interactiveBackground(TILE_CORNER_RADIUS_DP));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && appearance.accent() != LauncherAppearance.Accent.PINK) {
+                int shadow = paletteColor(0xff161622);
+                setOutlineAmbientShadowColor(shadow);
+                setOutlineSpotShadowColor(shadow);
+            }
             setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
 
             LinearLayout stack = new LinearLayout(LauncherActivity.this);
@@ -1869,7 +2402,7 @@ public final class LauncherActivity extends Activity {
             icon.setClipToOutline(true);
             int iconSize = Math.min(dp(45), Math.round(cardHeight * 0.45f));
             stack.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
-            name = label("", 14, TEXT_COLOR);
+            name = label("", 14, textColor());
             name.setGravity(Gravity.CENTER);
             name.setSingleLine();
             name.setEllipsize(TextUtils.TruncateAt.END);
@@ -1877,7 +2410,7 @@ public final class LauncherActivity extends Activity {
             namePosition.topMargin = dp(5);
             stack.addView(name, namePosition);
 
-            star = label("★", 13, ACCENT);
+            star = label("★", 13, accentColor());
             star.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             FrameLayout.LayoutParams starPosition = new FrameLayout.LayoutParams(-2, -2,
                     Gravity.END | Gravity.TOP);
@@ -1915,10 +2448,12 @@ public final class LauncherActivity extends Activity {
         private void addMoveGuide(boolean left, int width, int offset) {
             ImageView arrow = new ImageView(LauncherActivity.this);
             arrow.setImageResource(R.drawable.favorite_move_chevron);
+            arrow.setImageTintList(ColorStateList.valueOf(accentColor()));
             arrow.setScaleType(ImageView.ScaleType.FIT_CENTER);
             arrow.setPadding(dp(1), 0, dp(1), 0);
             arrow.setScaleX(left ? -1f : 1f);
-            arrow.setBackground(surface(0xfc322c42, 0x99ffc8d9, 12));
+            arrow.setBackground(surface(paletteColor(0xfc322c42),
+                    0x99000000 | (accentColor() & 0x00ffffff), 12));
             arrow.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             int gravity = (left ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL;
             FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(width, dp(24), gravity);

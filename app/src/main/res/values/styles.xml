@@ -4,12 +4,13 @@
         <item name="android:windowBackground">#101622</item>
         <item name="android:windowFullscreen">true</item>
         <item name="android:fontFamily">sans-serif</item>
-        <item name="android:colorAccent">#FFD7E1</item>
+        <item name="android:colorAccent">#D0D4DC</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
     <style name="SidePanelDialog" parent="@android:style/Theme.Material.Dialog">
         <item name="android:windowNoTitle">true</item>
+        <item name="android:colorAccent">#D0D4DC</item>
         <item name="android:windowAnimationStyle">@style/SidePanelAnimation</item>
         <item name="android:backgroundDimAmount">0.48</item>
     </style>
