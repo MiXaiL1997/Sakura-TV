@@ -1,6 +1,15 @@
-# New release 0.3.1
+# Changelog
 
 [Русский](CHANGELOG.md) · **English**
+
+## 0.4
+
+- Added a Sakura TV settings menu with a shortcut to Android TV settings.
+- Updated the side panels with margins around the screen edges, a divider below the title, and icons next to menu items.
+- Added wallpaper, dimming, and highlight color controls. The highlight color can follow the wallpaper or be set manually.
+- Added options to pin, unpin, and reorder apps in Favorites settings.
+
+## 0.3.1
 
 - App icons in Favorites and the app catalog now use the same corner radius as their tiles.
 
