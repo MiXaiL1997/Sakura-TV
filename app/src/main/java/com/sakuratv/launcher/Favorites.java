@@ -52,6 +52,18 @@ final class Favorites {
         if (orderedIds.remove(app.id())) save();
     }
 
+    boolean replace(AppCatalog.App previous, AppCatalog.App replacement,
+            Map<String, AppCatalog.App> installed) {
+        if (!contains(previous) || !installed.containsKey(previous.id())
+                || contains(replacement) || !installed.containsKey(replacement.id())) return false;
+        List<String> order = new ArrayList<>(orderedIds);
+        order.set(order.indexOf(previous.id()), replacement.id());
+        orderedIds.clear();
+        orderedIds.addAll(order);
+        save();
+        return true;
+    }
+
     void reorder(List<AppCatalog.App> visibleOrder) {
         Set<String> reordered = new LinkedHashSet<>();
         for (AppCatalog.App app : visibleOrder) reordered.add(app.id());

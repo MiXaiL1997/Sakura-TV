@@ -2,6 +2,17 @@
 
 [Русский](CHANGELOG.md) · **English**
 
+## 0.4.1
+
+- Added a large plus tile on the home screen and in the catalog. The favorites row is centered, the plus tile moves right as apps are pinned, and disappears when all five slots are filled.
+- Added an All apps hint below the arrow on the home screen.
+- Added an option to replace a favorite while keeping its slot. Removed the counter and hid the add-app option when Favorites is full.
+- Fixed focus restoration after confirming or canceling a reorder from Favorites settings. If a pinned app becomes unavailable, its action menu returns to the nearest available item in the favorites list.
+- Renamed the Home button section to Home screen. The system launcher and service status are displayed separately, and the home app picker is disabled while the Sakura TV service is enabled.
+- Added slim scrollbars to overflowing side menus and notification lists.
+- Fixed network status updates in the open settings menu while retaining focus.
+- Sped up catalog opening and closing transitions and tile animations when pinning or unpinning apps.
+
 ## 0.4
 
 - Added a Sakura TV settings menu with a shortcut to Android TV settings.

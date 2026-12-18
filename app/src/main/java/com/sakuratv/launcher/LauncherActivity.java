@@ -92,10 +92,11 @@ public final class LauncherActivity extends Activity {
     private static final String HOME_NOTIFICATIONS = "notifications";
     private static final String HOME_SETTINGS = "settings";
     private static final String HOME_NETWORK = "network";
+    private static final String HOME_ADD_FAVORITE = "add-favorite";
     private static final int TOOLBAR_ICON_SIZE = 44;
     private static final int HOME_CONTROL_HEIGHT = 48;
-    private static final int CATALOG_TRANSITION_MS = 460;
-    private static final int FAVORITE_FLIGHT_MS = 360;
+    private static final int CATALOG_TRANSITION_MS = 260;
+    private static final int FAVORITE_FLIGHT_MS = 280;
     private static final int TEXT_COLOR = 0xfffcf5f8;
     private static final int MUTED_COLOR = 0xffd0c8d3;
     private static final float FOCUSED_SCALE = 1.045f;
@@ -108,6 +109,7 @@ public final class LauncherActivity extends Activity {
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private final Map<String, AppCatalog.App> installed = new HashMap<>();
     private final Map<String, Tile> favoriteTiles = new HashMap<>();
+    private View favoritePickerTile;
     private final LruCache<String, Drawable.ConstantState> icons = new LruCache<>(64);
     private final LruCache<Integer, Bitmap> wallpaperThumbnails = new LruCache<>(4);
     private final Runnable held = this::performHeldAction;
@@ -167,6 +169,7 @@ public final class LauncherActivity extends Activity {
     private boolean openingCatalog;
     private boolean closingCatalog;
     private boolean selectingFavorite;
+    private boolean returnHomeAfterFavoriteSelection;
     private boolean showMobileApps;
     private String homeFocusId;
     private String gridFocusId;
@@ -191,6 +194,7 @@ public final class LauncherActivity extends Activity {
         if (state != null) {
             gridOpen = state.getBoolean("grid");
             selectingFavorite = gridOpen && state.getBoolean("selectingFavorite");
+            returnHomeAfterFavoriteSelection = state.getBoolean("returnHomeAfterFavoriteSelection");
             homeFocusId = state.getString("homeFocus");
             gridFocusId = state.getString("gridFocus");
         }
@@ -282,6 +286,7 @@ public final class LauncherActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putBoolean("grid", gridOpen);
         state.putBoolean("selectingFavorite", selectingFavorite);
+        state.putBoolean("returnHomeAfterFavoriteSelection", returnHomeAfterFavoriteSelection);
         state.putString("homeFocus", homeFocusId);
         state.putString("gridFocus", gridFocusId);
     }
@@ -298,6 +303,10 @@ public final class LauncherActivity extends Activity {
     @Override public void onBackPressed() {
         if (moving != null) {
             finishMove(false);
+        } else if (selectingFavorite && !returnHomeAfterFavoriteSelection) {
+            selectingFavorite = false;
+            gridFocusId = HOME_ADD_FAVORITE;
+            renderScreen();
         } else if (gridOpen) {
             closeCatalog();
         }
@@ -425,14 +434,13 @@ public final class LauncherActivity extends Activity {
     }
 
     private void finishMove(boolean save, SettingsMenu settingsOrigin) {
-        AppCatalog.App app = moving.order.get(moving.position);
         if (save) favorites.reorder(moving.order);
         moving = null;
         moveConfirmPressed = false;
         clearPress();
         if (settingsOrigin != null) homeFocusId = HOME_SETTINGS;
         renderScreen();
-        if (settingsOrigin != null) settingsOrigin.returnFromMove(app);
+        if (settingsOrigin != null) settingsOrigin.returnFromMove();
     }
 
     private void rememberFavoriteFocus(String appId) {
@@ -521,6 +529,7 @@ public final class LauncherActivity extends Activity {
         settingsButton = null;
         networkButton = null;
         favoriteTiles.clear();
+        favoritePickerTile = null;
     }
 
     private void clearCatalogViews() {
@@ -544,6 +553,7 @@ public final class LauncherActivity extends Activity {
         if (gridOpen || closingCatalog) return;
         gridOpen = true;
         selectingFavorite = selectFavorite;
+        returnHomeAfterFavoriteSelection = selectFavorite;
         clearPress();
         View home = content.getChildAt(0);
         if (home == null || homeDock == null || !animationsEnabled()) {
@@ -573,6 +583,7 @@ public final class LauncherActivity extends Activity {
         clearFavoriteFlight();
         gridOpen = false;
         selectingFavorite = false;
+        returnHomeAfterFavoriteSelection = false;
         openingCatalog = false;
         clearPress();
         FrameLayout panel = catalogPanel;
@@ -712,17 +723,15 @@ public final class LauncherActivity extends Activity {
         home.addView(dock, dockPosition);
 
         List<AppCatalog.App> pinned = moving == null ? favorites.available(installed) : moving.order;
-        List<View> row = pinned.isEmpty()
-                ? Collections.singletonList(addEmptyFavoriteTile(addFavoriteTray(dock, 0)))
-                : addFavoriteRow(dock, pinned);
+        List<View> row = addFavoriteRow(dock, pinned);
         addCatalogArrow(dock);
         View[] actions = {networkButton, notificationsButton, settingsButton};
         for (int i = 0; i < actions.length; i++) {
-            View next = row.get(Math.max(0, row.size() - actions.length + i));
+            View next = row.get(favoriteIndex(COLUMNS - actions.length + i, row.size()));
             actions[i].setNextFocusDownId(next.getId());
         }
         for (int i = 0; i < row.size(); i++) {
-            int action = Math.max(0, i - row.size() + actions.length);
+            int action = Math.max(0, gridColumn(i, row.size()) - COLUMNS + actions.length);
             row.get(i).setNextFocusUpId(actions[action].getId());
         }
 
@@ -730,6 +739,9 @@ public final class LauncherActivity extends Activity {
         if (HOME_NETWORK.equals(previousFocusId)) focus = networkButton;
         else if (HOME_NOTIFICATIONS.equals(previousFocusId)) focus = notificationsButton;
         else if (HOME_SETTINGS.equals(previousFocusId)) focus = settingsButton;
+        else if (HOME_ADD_FAVORITE.equals(previousFocusId) && pinned.size() < Favorites.MAX_APPS) {
+            focus = row.get(row.size() - 1);
+        }
         if (focus == null) focus = row.get(0);
         focus.requestFocus();
         return home;
@@ -743,30 +755,46 @@ public final class LauncherActivity extends Activity {
         arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(dp(54), dp(28));
         position.gravity = Gravity.CENTER_HORIZONTAL;
-        position.topMargin = dp(12);
+        position.topMargin = dp(8);
         dock.addView(arrow, position);
+        TextView hint = label(getString(R.string.all_apps), 13, textColor());
+        hint.setGravity(Gravity.CENTER);
+        hint.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        dock.addView(hint, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private View addEmptyFavoriteTile(LinearLayout tray) {
+    private View addFavoritePickerTile(LinearLayout tray, int column) {
         boolean atHome = !gridOpen;
-        Button tile = new Button(this);
+        ImageButton tile = new ImageButton(this);
+        favoritePickerTile = tile;
         tile.setId(View.generateViewId());
-        tile.setText(selectingFavorite ? R.string.choose_first_favorite : R.string.add_first_favorite);
-        tile.setTextColor(textColor());
-        tile.setTextSize(15);
-        tile.setAllCaps(false);
-        tile.setMaxLines(2);
-        tile.setGravity(Gravity.CENTER);
-        tile.setPadding(dp(8), 0, dp(8), 0);
+        tile.setImageResource(R.drawable.favorite_add_tile);
+        tile.setImageTintList(new ColorStateList(
+                new int[][] {{android.R.attr.state_focused}, {}},
+                new int[] {accentColor(), textColor()}));
+        tile.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int iconSize = Math.min(dp(56), Math.round(cardHeight * 0.65f));
+        int sidePadding = (cardWidth - iconSize) / 2;
+        int verticalPadding = (cardHeight - iconSize) / 2;
+        tile.setPadding(sidePadding, verticalPadding, sidePadding, verticalPadding);
+        tile.setContentDescription(getString(R.string.add_favorite));
         tile.setStateListAnimator(null);
-        tile.setBackground(interactiveBackground(TILE_CORNER_RADIUS_DP, 0xef282538, 0x799c87a6));
-        tile.setFocusable(true);
+        tile.setBackground(atHome ? interactiveBackground(TILE_CORNER_RADIUS_DP)
+                : interactiveBackground(TILE_CORNER_RADIUS_DP, 0xef282538, 0x799c87a6));
+        tile.setFocusable(moving == null);
+        tile.setEnabled(moving == null);
         tile.setOnClickListener(v -> beginFavoriteSelection());
-        tile.setOnKeyListener((v, key, event) -> onFavoriteDown(event, 0));
+        tile.setOnKeyListener((v, key, event) -> onFavoriteDown(event,
+                gridColumn(column, tray.getChildCount())));
         tile.setOnFocusChangeListener((v, focused) -> {
-            if (atHome && focused) homeFocusId = null;
+            if (focused) {
+                if (atHome) homeFocusId = HOME_ADD_FAVORITE;
+                else gridFocusId = HOME_ADD_FAVORITE;
+            }
         });
-        tray.addView(tile, new LinearLayout.LayoutParams(cardWidth, cardHeight));
+        LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(cardWidth, cardHeight);
+        if (column > 0) position.setMarginStart(gap);
+        tray.addView(tile, position);
         return tile;
     }
 
@@ -775,7 +803,8 @@ public final class LauncherActivity extends Activity {
             openCatalog(0, true);
         } else if (!selectingFavorite) {
             selectingFavorite = true;
-            renderScreen();
+            returnHomeAfterFavoriteSelection = false;
+            renderScreen(0);
         } else if (grid != null) {
             grid.focusFirstRowColumn(0);
         }
@@ -903,16 +932,19 @@ public final class LauncherActivity extends Activity {
     }
 
     private void updateNetworkIndicator() {
-        if (networkButton == null) return;
         NetworkStatus status = networkStatus();
-        networkButton.setImageResource(status.icon);
-        networkButton.setContentDescription(
-                getString(R.string.network_settings_status, getString(status.description)));
+        if (networkButton != null) {
+            networkButton.setImageResource(status.icon);
+            networkButton.setContentDescription(
+                    getString(R.string.network_settings_status, getString(status.description)));
+        }
+        if (settingsMenu != null) settingsMenu.updateNetwork(status);
     }
 
     private List<View> addFavoriteRow(LinearLayout parent, List<AppCatalog.App> pinned) {
         LinearLayout row = new LinearLayout(this);
         row.setClipChildren(false);
+        row.setGravity(Gravity.CENTER_HORIZONTAL);
         parent.addView(row, new LinearLayout.LayoutParams(-1, cardHeight));
         List<View> tiles = new ArrayList<>();
         boolean inCatalog = gridOpen;
@@ -927,12 +959,13 @@ public final class LauncherActivity extends Activity {
             tile.setFocusable(true);
             if (moving == null) {
                 int column = index;
-                tile.setOnClickListener(v -> launchApp(app));
+                tile.setOnClickListener(v -> activateApp(app));
                 tile.setOnLongClickListener(v -> {
                     showAppMenu(app, true, KeyEvent.KEYCODE_UNKNOWN);
                     return true;
                 });
-                tile.setOnKeyListener((v, key, event) -> onFavoriteDown(event, column));
+                tile.setOnKeyListener((v, key, event) -> onFavoriteDown(event,
+                        gridColumn(column, row.getChildCount())));
             } else if (index == moving.position) {
                 tile.showMoveGuides(moving);
             }
@@ -947,6 +980,9 @@ public final class LauncherActivity extends Activity {
             tiles.add(tile);
             favoriteTiles.put(app.id(), tile);
         }
+        if (pinned.size() < Favorites.MAX_APPS) {
+            tiles.add(addFavoritePickerTile(row, pinned.size()));
+        }
         return tiles;
     }
 
@@ -957,6 +993,14 @@ public final class LauncherActivity extends Activity {
             else if (grid != null) grid.focusFirstRowColumn(column);
         }
         return true;
+    }
+
+    private int gridColumn(int favoriteIndex, int rowSize) {
+        return Math.round(favoriteIndex + (COLUMNS - rowSize) / 2f);
+    }
+
+    private int favoriteIndex(int column, int rowSize) {
+        return Math.max(0, Math.min(rowSize - 1, Math.round(column - (COLUMNS - rowSize) / 2f)));
     }
 
     private void showGrid(int openingColumn) {
@@ -999,9 +1043,7 @@ public final class LauncherActivity extends Activity {
 
         List<AppCatalog.App> pinned = moving == null ? favorites.available(installed) : moving.order;
         catalogTray = addFavoriteTray(catalogBody, dp(9));
-        List<View> topRow = pinned.isEmpty()
-                ? Collections.singletonList(addEmptyFavoriteTile(catalogTray))
-                : addFavoriteRow(catalogTray, pinned);
+        List<View> topRow = addFavoriteRow(catalogTray, pinned);
         for (View tile : topRow) tile.setNextFocusUpId(filter.getId());
         filter.setNextFocusDownId(topRow.get(topRow.size() - 1).getId());
 
@@ -1014,13 +1056,21 @@ public final class LauncherActivity extends Activity {
         LinearLayout.LayoutParams gridPosition = new LinearLayout.LayoutParams(-1, 0, 1);
         gridPosition.topMargin = dp(8);
         if (listed.isEmpty()) {
-            if (pinned.isEmpty()) {
+            if (pinned.isEmpty() || selectingFavorite) {
                 catalogBody.addView(label(getString(appsLoaded ? R.string.no_apps : R.string.loading),
                         17, mutedColor()), gridPosition);
             }
+            if (selectingFavorite) {
+                filter.requestFocus();
+                return;
+            }
             Tile favorite = favoriteTiles.get(selectionId);
-            int column = Math.max(0, Math.min(openingColumn, topRow.size() - 1));
-            (favorite != null && openingColumn < 0 ? favorite : topRow.get(column)).requestFocus();
+            int column = favoriteIndex(openingColumn, topRow.size());
+            View focus = favorite != null && openingColumn < 0 ? favorite : topRow.get(column);
+            if (HOME_ADD_FAVORITE.equals(selectionId) && pinned.size() < Favorites.MAX_APPS) {
+                focus = topRow.get(topRow.size() - 1);
+            }
+            focus.requestFocus();
             return;
         }
 
@@ -1115,6 +1165,11 @@ public final class LauncherActivity extends Activity {
             items.focusFirstRowColumn(openingColumn);
             return;
         }
+        if (!selectingFavorite && HOME_ADD_FAVORITE.equals(selectionId)
+                && !favorites.isFull(installed)) {
+            topRow.get(topRow.size() - 1).requestFocus();
+            return;
+        }
         Tile favorite = favoriteTiles.get(selectionId);
         if (favorite != null) {
             favorite.requestFocus();
@@ -1151,7 +1206,7 @@ public final class LauncherActivity extends Activity {
     }
 
     private void showAppMenu(AppCatalog.App app, boolean inFavorites, int openingKey) {
-        if (openingCatalog || closingCatalog || changingFavorite) return;
+        if (openingCatalog || closingCatalog || changingFavorite || selectingFavorite) return;
         List<PanelOption> actions = new ArrayList<>();
         actions.add(new PanelOption(getString(R.string.open_app), R.drawable.menu_play, () -> launchApp(app)));
         if (favorites.contains(app)) {
@@ -1384,18 +1439,13 @@ public final class LauncherActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setFocusable(false);
+        scroll.setVerticalScrollBarEnabled(false);
         GradientDrawable rail = paletteGradient(GradientDrawable.Orientation.TL_BR,
                 0xff272437, 0xff151b2a);
         rail.setCornerRadius(dp(22));
         rail.setStroke(dp(1), paletteColor(0x77917f9d));
         scroll.setBackground(rail);
         scroll.setClipToOutline(true);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            GradientDrawable thumb = surface(paletteColor(0xcc917f9d), Color.TRANSPARENT, 2);
-            thumb.setSize(dp(4), dp(12));
-            scroll.setVerticalScrollbarThumbDrawable(thumb);
-        }
-
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(dp(24), dp(26), dp(24), dp(26));
@@ -1413,7 +1463,19 @@ public final class LauncherActivity extends Activity {
         dividerPosition.topMargin = dp(10);
         dividerPosition.bottomMargin = dp(12);
         body.addView(divider, dividerPosition);
-        dialog.setContentView(scroll);
+        FrameLayout frame = new FrameLayout(this);
+        frame.addView(scroll, fillFrame());
+        TileScrollbar bar = new TileScrollbar();
+        FrameLayout.LayoutParams barPosition = new FrameLayout.LayoutParams(dp(3), -1, Gravity.END);
+        barPosition.topMargin = dp(18);
+        barPosition.bottomMargin = dp(18);
+        barPosition.setMarginEnd(dp(8));
+        frame.addView(bar, barPosition);
+        Runnable update = () -> bar.setScroll(body.getHeight(), scroll.getHeight(), scroll.getScrollY());
+        scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> update.run());
+        scroll.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> view.post(update));
+        body.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> view.post(update));
+        dialog.setContentView(frame);
         return body;
     }
 
@@ -1464,6 +1526,7 @@ public final class LauncherActivity extends Activity {
         private final SideDialog dialog;
         private final List<SettingsPage> pages = new ArrayList<>();
         private Button focusRow;
+        private Button networkRow;
 
         SettingsMenu(SideDialog dialog) {
             this.dialog = dialog;
@@ -1471,7 +1534,11 @@ public final class LauncherActivity extends Activity {
         }
 
         void open(String title, Supplier<List<SettingsItem>> items) {
-            pages.add(new SettingsPage(title, items));
+            open(title, items, null);
+        }
+
+        private void open(String title, Supplier<List<SettingsItem>> items, String favoriteId) {
+            pages.add(new SettingsPage(title, items, favoriteId));
             render();
         }
 
@@ -1488,11 +1555,19 @@ public final class LauncherActivity extends Activity {
             if (dialog.isShowing()) render();
         }
 
-        void returnFromMove(AppCatalog.App app) {
-            if (installed.containsKey(app.id())) render();
-            else back();
+        void returnFromMove() {
             dialog.show();
-            focus();
+            SettingsPage page = pages.get(pages.size() - 1);
+            // Showing the dialog can focus its first action before the rows are rebuilt.
+            page.focusKey = Integer.toString(R.string.reorder_favorites);
+            render();
+        }
+
+        void updateNetwork(NetworkStatus status) {
+            if (networkRow == null || !dialog.isShowing()) return;
+            networkRow.setText(rowText(networkItem(status)));
+            networkRow.setCompoundDrawablesRelative(
+                    panelIcon(status.icon, 22, mutedColor()), null, null, null);
         }
 
         void focus() {
@@ -1501,10 +1576,17 @@ public final class LauncherActivity extends Activity {
 
         private void render() {
             SettingsPage page = pages.get(pages.size() - 1);
+            while (page.favoriteId != null && !favoriteAvailable(page.favoriteId)) {
+                pages.remove(pages.size() - 1);
+                page = pages.get(pages.size() - 1);
+            }
+            SettingsPage current = page;
             String previousFocus = page.focusKey;
             LinearLayout body = setSideContent(dialog, page.title);
             focusRow = null;
-            Button firstAction = null;
+            networkRow = null;
+            Button nearestAction = null;
+            int nearestDistance = Integer.MAX_VALUE;
             List<SettingsItem> rows = page.items.get();
             for (int i = 0; i < rows.size(); i++) {
                 SettingsItem row = rows.get(i);
@@ -1515,16 +1597,26 @@ public final class LauncherActivity extends Activity {
                 Button control = row.switchChecked == null ? new Button(LauncherActivity.this)
                         : appearanceSwitch(row.switchChecked);
                 Button button = stylePanelRow(control, rowText(row), row.icon, check, labelColor, 48);
+                if (row.key.equals(Integer.toString(R.string.network_menu))) networkRow = button;
                 if (row.selected) button.setContentDescription(getString(R.string.filter_selected, row.label));
                 button.setFocusable(actionable);
                 if (actionable) {
-                    if (firstAction == null) firstAction = button;
+                    int rowIndex = i;
+                    int distance = Math.abs(i - current.focusIndex);
+                    if (distance < nearestDistance) {
+                        nearestDistance = distance;
+                        nearestAction = button;
+                    }
                     if (row.key.equals(previousFocus)) focusRow = button;
                     button.setOnFocusChangeListener((view, focused) -> {
-                        if (focused && dialog.getCurrentFocus() == view) page.focusKey = row.key;
+                        if (focused && dialog.getCurrentFocus() == view) {
+                            current.focusKey = row.key;
+                            current.focusIndex = rowIndex;
+                        }
                     });
                     button.setOnClickListener(view -> {
-                        page.focusKey = row.key;
+                        current.focusKey = row.key;
+                        current.focusIndex = rowIndex;
                         row.action.run();
                     });
                 } else {
@@ -1534,8 +1626,13 @@ public final class LauncherActivity extends Activity {
                 if (i > 0) position.topMargin = dp(6);
                 body.addView(button, position);
             }
-            if (focusRow == null) focusRow = firstAction;
+            if (focusRow == null) focusRow = nearestAction;
             focus();
+        }
+
+        private boolean favoriteAvailable(String id) {
+            AppCatalog.App app = installed.get(id);
+            return app != null && favorites.contains(app);
         }
 
         private CharSequence rowText(SettingsItem row) {
@@ -1560,24 +1657,25 @@ public final class LauncherActivity extends Activity {
         }
 
         List<SettingsItem> mainRows() {
-            NetworkStatus network = networkStatus();
             return Arrays.asList(
                     item(R.string.android_tv_settings, R.drawable.toolbar_settings, null,
                             LauncherActivity.this::openSystemSettings),
                     item(R.string.appearance_settings, R.drawable.menu_appearance, null,
                             () -> open(getString(R.string.appearance_settings), this::appearanceRows)),
-                    item(R.string.favorites_settings, R.drawable.menu_favorite, getString(R.string.favorites_count,
-                                    favorites.available(installed).size(), Favorites.MAX_APPS),
+                    item(R.string.favorites_settings, R.drawable.menu_favorite, null,
                             () -> open(getString(R.string.favorites_settings), this::favoriteRows)),
-                    item(R.string.home_settings, R.drawable.menu_home, getString(homeServiceEnabled()
-                                    ? R.string.home_service_enabled : R.string.home_service_disabled),
+                    item(R.string.home_settings, R.drawable.menu_home, null,
                             () -> open(getString(R.string.home_settings), this::homeRows)),
                     item(R.string.notifications, R.drawable.toolbar_bell, notificationPermissionStatus(),
                             () -> open(getString(R.string.notifications), this::notificationRows)),
-                    item(R.string.network_menu, network.icon, getString(network.description),
-                            LauncherActivity.this::openNetworkSettings),
+                    networkItem(networkStatus()),
                     item(R.string.about_launcher, R.drawable.menu_info, null,
                             () -> open(getString(R.string.about_launcher), this::aboutRows)));
+        }
+
+        private SettingsItem networkItem(NetworkStatus network) {
+            return item(R.string.network_menu, network.icon, getString(network.description),
+                    LauncherActivity.this::openNetworkSettings);
         }
 
         private List<SettingsItem> appearanceRows() {
@@ -1679,14 +1777,11 @@ public final class LauncherActivity extends Activity {
         private List<SettingsItem> favoriteRows() {
             List<SettingsItem> rows = new ArrayList<>();
             for (AppCatalog.App app : favorites.available(installed)) {
-                rows.add(appItem(app, () -> open(app.label, () -> favoriteActions(app))));
+                rows.add(appItem(app, () -> open(app.label, () -> favoriteActions(app), app.id())));
             }
-            if (favorites.isFull(installed)) {
-                rows.add(new SettingsItem("favorites-full", favoritesFullMessage(),
-                        panelIcon(R.drawable.menu_favorite, 22, mutedColor()), null, null));
-            } else {
+            if (!favorites.isFull(installed)) {
                 rows.add(item(R.string.add_favorite_settings, R.drawable.menu_favorite_add, null,
-                        () -> open(getString(R.string.add_favorite_settings), this::favoritePicker)));
+                        () -> open(getString(R.string.add_favorite_settings), () -> favoritePicker(null))));
             }
             return rows;
         }
@@ -1694,6 +1789,9 @@ public final class LauncherActivity extends Activity {
         private List<SettingsItem> favoriteActions(AppCatalog.App app) {
             if (!installed.containsKey(app.id()) || !favorites.contains(app)) return Collections.emptyList();
             return Arrays.asList(
+                    item(R.string.replace_favorite, R.drawable.menu_favorite_add, null,
+                            () -> open(getString(R.string.replace_favorite),
+                                    () -> favoritePicker(app), app.id())),
                     item(R.string.reorder_favorites, R.drawable.menu_reorder, null, () -> startMove(app, this)),
                     item(R.string.remove_favorite, R.drawable.menu_favorite_remove, null, () -> {
                         favorites.remove(app);
@@ -1702,7 +1800,7 @@ public final class LauncherActivity extends Activity {
                     }));
         }
 
-        private List<SettingsItem> favoritePicker() {
+        private List<SettingsItem> favoritePicker(AppCatalog.App previous) {
             List<SettingsItem> rows = new ArrayList<>();
             for (AppCatalog.App app : apps) {
                 if (!favorites.contains(app) && (showMobileApps || app.supportsTv())) {
@@ -1711,7 +1809,13 @@ public final class LauncherActivity extends Activity {
                             refresh();
                             return;
                         }
-                        if (!favorites.add(app, installed)) {
+                        if (previous != null) {
+                            if (!favorites.replace(previous, app, installed)) {
+                                refresh();
+                                return;
+                            }
+                            pages.get(pages.size() - 3).focusKey = app.id();
+                        } else if (!favorites.add(app, installed)) {
                             notifyUser(favoritesFullMessage());
                             back();
                             return;
@@ -1727,14 +1831,17 @@ public final class LauncherActivity extends Activity {
         }
 
         private List<SettingsItem> homeRows() {
+            boolean redirectEnabled = homeServiceEnabled();
+            Runnable chooseHome = () -> {
+                if (!openSettingsScreen(Settings.ACTION_HOME_SETTINGS)
+                        && !openSettingsScreen(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) {
+                    openSystemSettings();
+                }
+            };
             return Arrays.asList(
-                    item(R.string.default_home_app, R.drawable.menu_home, null, () -> {
-                        if (!openSettingsScreen(Settings.ACTION_HOME_SETTINGS)
-                                && !openSettingsScreen(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) {
-                            openSystemSettings();
-                        }
-                    }),
-                    item(R.string.home_service_status, R.drawable.toolbar_settings, getString(homeServiceEnabled()
+                    item(R.string.default_home_app, R.drawable.menu_home, null,
+                            redirectEnabled ? null : chooseHome),
+                    item(R.string.home_service_status, R.drawable.toolbar_settings, getString(redirectEnabled
                             ? R.string.service_enabled : R.string.service_disabled), () -> {
                         if (!openSettingsScreen(Settings.ACTION_ACCESSIBILITY_SETTINGS)) openSystemSettings();
                     }),
@@ -1767,11 +1874,14 @@ public final class LauncherActivity extends Activity {
     private static final class SettingsPage {
         final String title;
         final Supplier<List<SettingsItem>> items;
+        final String favoriteId;
         String focusKey;
+        int focusIndex;
 
-        SettingsPage(String title, Supplier<List<SettingsItem>> items) {
+        SettingsPage(String title, Supplier<List<SettingsItem>> items, String favoriteId) {
             this.title = title;
             this.items = items;
+            this.favoriteId = favoriteId;
         }
     }
 
@@ -1845,13 +1955,16 @@ public final class LauncherActivity extends Activity {
             launchApp(app);
             return;
         }
+        if (favorites.contains(app)) return;
         if (!favorites.add(app, installed)) {
             notifyUser(favoritesFullMessage());
             return;
         }
         homeFocusId = app.id();
         selectingFavorite = false;
-        showFavoriteChange(app, true, true);
+        boolean returnHome = returnHomeAfterFavoriteSelection;
+        returnHomeAfterFavoriteSelection = false;
+        showFavoriteChange(app, true, returnHome);
     }
 
     private String favoritesFullMessage() {
@@ -1861,6 +1974,8 @@ public final class LauncherActivity extends Activity {
     private void showFavoriteChange(AppCatalog.App app, boolean added, boolean returnHome) {
         Map<String, int[]> previous = animationsEnabled()
                 ? tilePositions(visibleCatalogTiles()) : Collections.emptyMap();
+        int[] previousPickerPosition = animationsEnabled() && favoritePickerTile != null
+                ? screenPosition(favoritePickerTile) : null;
         CatalogPosition viewport = grid == null || previous.isEmpty() ? null : grid.rememberPosition(app.id());
         gridFocusId = app.id();
         renderScreen();
@@ -1890,6 +2005,12 @@ public final class LauncherActivity extends Activity {
                     if (entry.getKey().equals(app.id())) continue;
                     Tile neighbor = visible.get(entry.getKey());
                     if (neighbor != null) neighbor.animateFrom(entry.getValue());
+                }
+                if (previousPickerPosition != null && favoritePickerTile != null) {
+                    int[] currentPickerPosition = screenPosition(favoritePickerTile);
+                    favoritePickerTile.setTranslationX(previousPickerPosition[0] - currentPickerPosition[0]);
+                    favoritePickerTile.animate().translationX(0).setDuration(230)
+                            .setInterpolator(new DecelerateInterpolator()).start();
                 }
                 flyFavorite(app, from, visible.get(app.id()), finish);
                 return true;
@@ -2209,7 +2330,7 @@ public final class LauncherActivity extends Activity {
             int position = selectionScroll == null ? getSelectedItemPosition() : pendingPosition;
             if (keyCode == KeyEvent.KEYCODE_DPAD_UP && selectionScroll == null
                     && position >= 0 && position < COLUMNS) {
-                return topRow.get(Math.min(position, topRow.size() - 1)).requestFocus();
+                return topRow.get(favoriteIndex(position, topRow.size())).requestFocus();
             }
             boolean vertical = keyCode == KeyEvent.KEYCODE_DPAD_UP
                     || keyCode == KeyEvent.KEYCODE_DPAD_DOWN;
