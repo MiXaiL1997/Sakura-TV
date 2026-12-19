@@ -36,6 +36,7 @@ import android.graphics.drawable.StateListDrawable;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -93,10 +94,14 @@ public final class LauncherActivity extends Activity {
     private static final String HOME_SETTINGS = "settings";
     private static final String HOME_NETWORK = "network";
     private static final String HOME_ADD_FAVORITE = "add-favorite";
+    private static final String SHOW_NETWORK = "toolbar_show_network";
+    private static final String SHOW_NOTIFICATIONS = "toolbar_show_notifications";
+    private static final String SHOW_VPN = "toolbar_show_vpn";
     private static final int TOOLBAR_ICON_SIZE = 44;
     private static final int HOME_CONTROL_HEIGHT = 48;
     private static final int CATALOG_TRANSITION_MS = 260;
     private static final int FAVORITE_FLIGHT_MS = 280;
+    private static final long VPN_STATUS_CHECK_MS = 1000;
     private static final int TEXT_COLOR = 0xfffcf5f8;
     private static final int MUTED_COLOR = 0xffd0c8d3;
     private static final float FOCUSED_SCALE = 1.045f;
@@ -111,29 +116,39 @@ public final class LauncherActivity extends Activity {
     private final Map<String, Tile> favoriteTiles = new HashMap<>();
     private View favoritePickerTile;
     private final LruCache<String, Drawable.ConstantState> icons = new LruCache<>(64);
+    private final LruCache<String, Integer> favoriteColors = new LruCache<>(64);
     private final LruCache<Integer, Bitmap> wallpaperThumbnails = new LruCache<>(4);
     private final Runnable held = this::performHeldAction;
     private final Runnable refreshNetwork = this::updateNetworkIndicator;
-    private final ConnectivityManager.NetworkCallback networkCallback =
-            new ConnectivityManager.NetworkCallback() {
-                @Override public void onAvailable(Network network) {
-                    handler.post(refreshNetwork);
-                }
+    private final Runnable refreshVpn = this::refreshVpnIndicator;
+    private final ConnectivityManager.NetworkCallback networkCallback = statusCallback();
+    private final ConnectivityManager.NetworkCallback vpnCallback = statusCallback();
 
-                @Override public void onCapabilitiesChanged(Network network,
-                        NetworkCapabilities capabilities) {
-                    handler.post(refreshNetwork);
-                }
+    private ConnectivityManager.NetworkCallback statusCallback() {
+        return new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network network) {
+                handler.post(refreshNetwork);
+            }
 
-                @Override public void onLost(Network network) {
-                    handler.post(refreshNetwork);
-                }
-            };
+            @Override public void onCapabilitiesChanged(Network network,
+                    NetworkCapabilities capabilities) {
+                handler.post(refreshNetwork);
+            }
+
+            @Override public void onLost(Network network) {
+                handler.post(refreshNetwork);
+            }
+        };
+    }
     private final BroadcastReceiver packageChanges = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())
                     && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return;
-            if (intent.getData() != null) icons.remove(intent.getData().getSchemeSpecificPart());
+            if (intent.getData() != null) {
+                String packageName = intent.getData().getSchemeSpecificPart();
+                icons.remove(packageName);
+                favoriteColors.remove(packageName);
+            }
             loadApps(true);
         }
     };
@@ -157,6 +172,7 @@ public final class LauncherActivity extends Activity {
     private ImageButton notificationsButton;
     private ImageButton settingsButton;
     private ImageButton networkButton;
+    private ImageView vpnIndicator;
     private ConnectivityManager connectivity;
     private Dialog activeDialog;
     private SettingsMenu settingsMenu;
@@ -239,7 +255,14 @@ public final class LauncherActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         connectivity = getSystemService(ConnectivityManager.class);
-        if (connectivity != null) connectivity.registerDefaultNetworkCallback(networkCallback);
+        if (connectivity != null) {
+            connectivity.registerDefaultNetworkCallback(networkCallback);
+            NetworkRequest vpnRequest = new NetworkRequest.Builder()
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                    .build();
+            connectivity.registerNetworkCallback(vpnRequest, vpnCallback);
+        }
         updateNetworkIndicator();
     }
 
@@ -260,9 +283,11 @@ public final class LauncherActivity extends Activity {
     @Override protected void onStop() {
         if (connectivity != null) {
             connectivity.unregisterNetworkCallback(networkCallback);
+            connectivity.unregisterNetworkCallback(vpnCallback);
             connectivity = null;
         }
         handler.removeCallbacks(refreshNetwork);
+        handler.removeCallbacks(refreshVpn);
         super.onStop();
     }
 
@@ -528,6 +553,8 @@ public final class LauncherActivity extends Activity {
         notificationsButton = null;
         settingsButton = null;
         networkButton = null;
+        vpnIndicator = null;
+        handler.removeCallbacks(refreshVpn);
         favoriteTiles.clear();
         favoritePickerTile = null;
     }
@@ -725,14 +752,14 @@ public final class LauncherActivity extends Activity {
         List<AppCatalog.App> pinned = moving == null ? favorites.available(installed) : moving.order;
         List<View> row = addFavoriteRow(dock, pinned);
         addCatalogArrow(dock);
-        View[] actions = {networkButton, notificationsButton, settingsButton};
-        for (int i = 0; i < actions.length; i++) {
-            View next = row.get(favoriteIndex(COLUMNS - actions.length + i, row.size()));
-            actions[i].setNextFocusDownId(next.getId());
+        List<View> actions = homeActions();
+        for (int i = 0; i < actions.size(); i++) {
+            View next = row.get(favoriteIndex(COLUMNS - actions.size() + i, row.size()));
+            actions.get(i).setNextFocusDownId(next.getId());
         }
         for (int i = 0; i < row.size(); i++) {
-            int action = Math.max(0, gridColumn(i, row.size()) - COLUMNS + actions.length);
-            row.get(i).setNextFocusUpId(actions[action].getId());
+            int action = Math.max(0, gridColumn(i, row.size()) - COLUMNS + actions.size());
+            row.get(i).setNextFocusUpId(actions.get(action).getId());
         }
 
         View focus = favoriteTiles.get(previousFocusId);
@@ -742,7 +769,7 @@ public final class LauncherActivity extends Activity {
         else if (HOME_ADD_FAVORITE.equals(previousFocusId) && pinned.size() < Favorites.MAX_APPS) {
             focus = row.get(row.size() - 1);
         }
-        if (focus == null) focus = row.get(0);
+        if (focus == null || focus.getVisibility() != View.VISIBLE) focus = row.get(0);
         focus.requestFocus();
         return home;
     }
@@ -781,10 +808,10 @@ public final class LauncherActivity extends Activity {
         tile.setStateListAnimator(null);
         tile.setBackground(atHome ? interactiveBackground(TILE_CORNER_RADIUS_DP)
                 : interactiveBackground(TILE_CORNER_RADIUS_DP, 0xef282538, 0x799c87a6));
-        tile.setFocusable(moving == null);
-        tile.setEnabled(moving == null);
+        tile.setFocusable(moving == null && !selectingFavorite);
+        tile.setEnabled(moving == null && !selectingFavorite);
         tile.setOnClickListener(v -> beginFavoriteSelection());
-        tile.setOnKeyListener((v, key, event) -> onFavoriteDown(event,
+        tile.setOnKeyListener((v, key, event) -> onFavoriteDown(v, event,
                 gridColumn(column, tray.getChildCount())));
         tile.setOnFocusChangeListener((v, focused) -> {
             if (focused) {
@@ -853,7 +880,16 @@ public final class LauncherActivity extends Activity {
 
         networkButton = addIconButton(toolbar, R.drawable.toolbar_offline, R.string.network_settings,
                 0, v -> openNetworkSettings());
-        updateNetworkIndicator();
+
+        vpnIndicator = new ImageView(this);
+        vpnIndicator.setImageResource(R.drawable.toolbar_vpn);
+        vpnIndicator.setImageTintList(ColorStateList.valueOf(textColor()));
+        vpnIndicator.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        vpnIndicator.setContentDescription(getString(R.string.vpn_connected));
+        vpnIndicator.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        vpnIndicator.setFocusable(false);
+        vpnIndicator.setClickable(false);
+        toolbar.addView(vpnIndicator, toolbarIconPosition(2));
 
         notificationsButton = addIconButton(toolbar, R.drawable.toolbar_bell, R.string.notifications,
                 2, v -> showNotifications());
@@ -862,12 +898,17 @@ public final class LauncherActivity extends Activity {
         for (View button : new View[] {networkButton, notificationsButton, settingsButton}) {
             button.setBackground(interactiveBackground(10, Color.TRANSPARENT, Color.TRANSPARENT));
         }
-        networkButton.setNextFocusLeftId(networkButton.getId());
-        networkButton.setNextFocusRightId(notificationsButton.getId());
-        notificationsButton.setNextFocusLeftId(networkButton.getId());
-        notificationsButton.setNextFocusRightId(settingsButton.getId());
-        settingsButton.setNextFocusLeftId(notificationsButton.getId());
-        settingsButton.setNextFocusRightId(settingsButton.getId());
+        networkButton.setVisibility(toolbarVisible(SHOW_NETWORK) ? View.VISIBLE : View.GONE);
+        notificationsButton.setVisibility(toolbarVisible(SHOW_NOTIFICATIONS) ? View.VISIBLE : View.GONE);
+        networkButton.setFocusable(networkButton.getVisibility() == View.VISIBLE);
+        notificationsButton.setFocusable(notificationsButton.getVisibility() == View.VISIBLE);
+        updateNetworkIndicator();
+        List<View> actions = homeActions();
+        for (int i = 0; i < actions.size(); i++) {
+            View action = actions.get(i);
+            action.setNextFocusLeftId(actions.get(Math.max(0, i - 1)).getId());
+            action.setNextFocusRightId(actions.get(Math.min(actions.size() - 1, i + 1)).getId());
+        }
         networkButton.setOnFocusChangeListener((view, focused) -> {
             if (focused) homeFocusId = HOME_NETWORK;
         });
@@ -884,6 +925,18 @@ public final class LauncherActivity extends Activity {
         networkButton.setEnabled(enabled);
         notificationsButton.setEnabled(enabled);
         settingsButton.setEnabled(enabled);
+    }
+
+    private List<View> homeActions() {
+        List<View> actions = new ArrayList<>();
+        for (View action : new View[] {networkButton, notificationsButton, settingsButton}) {
+            if (action.getVisibility() == View.VISIBLE) actions.add(action);
+        }
+        return actions;
+    }
+
+    private boolean toolbarVisible(String key) {
+        return preferences.getBoolean(key, true);
     }
 
     private void openSystemSettings() {
@@ -938,7 +991,29 @@ public final class LauncherActivity extends Activity {
             networkButton.setContentDescription(
                     getString(R.string.network_settings_status, getString(status.description)));
         }
+        refreshVpnIndicator();
         if (settingsMenu != null) settingsMenu.updateNetwork(status);
+    }
+
+    private void refreshVpnIndicator() {
+        handler.removeCallbacks(refreshVpn);
+        if (vpnIndicator == null) return;
+        boolean enabled = toolbarVisible(SHOW_VPN);
+        int visibility = enabled && vpnActive() ? View.VISIBLE : View.GONE;
+        if (vpnIndicator.getVisibility() != visibility) vpnIndicator.setVisibility(visibility);
+        // Some firmware does not notify us when a VPN network disappears.
+        if (enabled && connectivity != null) handler.postDelayed(refreshVpn, VPN_STATUS_CHECK_MS);
+    }
+
+    private boolean vpnActive() {
+        if (connectivity == null) return false;
+        for (Network network : connectivity.getAllNetworks()) {
+            NetworkCapabilities capabilities = connectivity.getNetworkCapabilities(network);
+            if (capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private List<View> addFavoriteRow(LinearLayout parent, List<AppCatalog.App> pinned) {
@@ -954,17 +1029,21 @@ public final class LauncherActivity extends Activity {
             tile.bind(app, false);
             if (inCatalog) {
                 tile.setBackground(interactiveBackground(TILE_CORNER_RADIUS_DP, 0xef282538, 0x799c87a6));
+            } else {
+                tile.setBackground(favoriteTileBackground(app));
             }
             tile.setId(View.generateViewId());
-            tile.setFocusable(true);
-            if (moving == null) {
+            tile.setFocusable(!selectingFavorite);
+            if (selectingFavorite) {
+                tile.setEnabled(false);
+            } else if (moving == null) {
                 int column = index;
                 tile.setOnClickListener(v -> activateApp(app));
                 tile.setOnLongClickListener(v -> {
                     showAppMenu(app, true, KeyEvent.KEYCODE_UNKNOWN);
                     return true;
                 });
-                tile.setOnKeyListener((v, key, event) -> onFavoriteDown(event,
+                tile.setOnKeyListener((v, key, event) -> onFavoriteDown(v, event,
                         gridColumn(column, row.getChildCount())));
             } else if (index == moving.position) {
                 tile.showMoveGuides(moving);
@@ -986,11 +1065,11 @@ public final class LauncherActivity extends Activity {
         return tiles;
     }
 
-    private boolean onFavoriteDown(KeyEvent event, int column) {
+    private boolean onFavoriteDown(View origin, KeyEvent event, int column) {
         if (event.getKeyCode() != KeyEvent.KEYCODE_DPAD_DOWN) return false;
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
             if (!gridOpen) openCatalog(column, false);
-            else if (grid != null) grid.focusFirstRowColumn(column);
+            else if (grid != null) grid.focusFirstRowColumn(column, origin);
         }
         return true;
     }
@@ -1000,7 +1079,7 @@ public final class LauncherActivity extends Activity {
     }
 
     private int favoriteIndex(int column, int rowSize) {
-        return Math.max(0, Math.min(rowSize - 1, Math.round(column - (COLUMNS - rowSize) / 2f)));
+        return Math.max(0, Math.min(rowSize - 1, column - gridColumn(0, rowSize)));
     }
 
     private void showGrid(int openingColumn) {
@@ -1044,8 +1123,10 @@ public final class LauncherActivity extends Activity {
         List<AppCatalog.App> pinned = moving == null ? favorites.available(installed) : moving.order;
         catalogTray = addFavoriteTray(catalogBody, dp(9));
         List<View> topRow = addFavoriteRow(catalogTray, pinned);
-        for (View tile : topRow) tile.setNextFocusUpId(filter.getId());
-        filter.setNextFocusDownId(topRow.get(topRow.size() - 1).getId());
+        if (!selectingFavorite) {
+            for (View tile : topRow) tile.setNextFocusUpId(filter.getId());
+            filter.setNextFocusDownId(topRow.get(topRow.size() - 1).getId());
+        }
 
         List<AppCatalog.App> listed = new ArrayList<>();
         for (AppCatalog.App app : apps) {
@@ -1074,7 +1155,7 @@ public final class LauncherActivity extends Activity {
             return;
         }
 
-        addGrid(catalogBody, gridPosition, listed, topRow, selectionId, openingColumn);
+        addGrid(catalogBody, gridPosition, listed, topRow, filter, selectionId, openingColumn);
     }
 
     private LinearLayout addFavoriteTray(LinearLayout parent, int topMargin) {
@@ -1130,10 +1211,14 @@ public final class LauncherActivity extends Activity {
     }
 
     private void addGrid(LinearLayout panel, LinearLayout.LayoutParams layout,
-            List<AppCatalog.App> listed, List<View> topRow, String selectionId, int openingColumn) {
-        CatalogGrid items = new CatalogGrid(topRow);
+            List<AppCatalog.App> listed, List<View> topRow, View filter, String selectionId, int openingColumn) {
+        CatalogGrid items = new CatalogGrid(topRow, filter);
         grid = items;
         items.setId(View.generateViewId());
+        if (selectingFavorite) {
+            filter.setNextFocusDownId(items.getId());
+            items.setNextFocusUpId(filter.getId());
+        }
         items.setNumColumns(COLUMNS);
         items.setColumnWidth(cardWidth);
         items.setHorizontalSpacing(gap);
@@ -1171,7 +1256,7 @@ public final class LauncherActivity extends Activity {
             return;
         }
         Tile favorite = favoriteTiles.get(selectionId);
-        if (favorite != null) {
+        if (!selectingFavorite && favorite != null) {
             favorite.requestFocus();
             return;
         }
@@ -1496,14 +1581,25 @@ public final class LauncherActivity extends Activity {
         settingsMenu.focus();
     }
 
-    private String currentHomeLabel() {
-        PackageManager packages = getPackageManager();
-        ResolveInfo home = packages.resolveActivity(new Intent(Intent.ACTION_MAIN)
+    private ResolveInfo currentHome() {
+        return getPackageManager().resolveActivity(new Intent(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY);
+    }
+
+    private String currentHomeLabel(ResolveInfo home) {
         if (home == null || home.activityInfo == null || "android".equals(home.activityInfo.packageName)) {
             return getString(R.string.default_home_unknown);
         }
-        return home.loadLabel(packages).toString();
+        return home.loadLabel(getPackageManager()).toString();
+    }
+
+    private boolean isSystemHome(ResolveInfo home) {
+        return home != null && home.activityInfo != null
+                && getPackageName().equals(home.activityInfo.packageName);
+    }
+
+    private void openAccessibilitySettings() {
+        if (!openSettingsScreen(Settings.ACTION_ACCESSIBILITY_SETTINGS)) openSystemSettings();
     }
 
     private boolean homeServiceEnabled() {
@@ -1662,6 +1758,8 @@ public final class LauncherActivity extends Activity {
                             LauncherActivity.this::openSystemSettings),
                     item(R.string.appearance_settings, R.drawable.menu_appearance, null,
                             () -> open(getString(R.string.appearance_settings), this::appearanceRows)),
+                    item(R.string.toolbar_settings, R.drawable.toolbar_settings, null,
+                            () -> open(getString(R.string.toolbar_settings), this::toolbarRows)),
                     item(R.string.favorites_settings, R.drawable.menu_favorite, null,
                             () -> open(getString(R.string.favorites_settings), this::favoriteRows)),
                     item(R.string.home_settings, R.drawable.menu_home, null,
@@ -1676,6 +1774,21 @@ public final class LauncherActivity extends Activity {
         private SettingsItem networkItem(NetworkStatus network) {
             return item(R.string.network_menu, network.icon, getString(network.description),
                     LauncherActivity.this::openNetworkSettings);
+        }
+
+        private List<SettingsItem> toolbarRows() {
+            return Arrays.asList(
+                    toolbarSwitch(SHOW_NETWORK, R.string.network_menu, R.drawable.toolbar_network),
+                    toolbarSwitch(SHOW_NOTIFICATIONS, R.string.notifications, R.drawable.toolbar_bell),
+                    toolbarSwitch(SHOW_VPN, R.string.vpn_status, R.drawable.toolbar_vpn));
+        }
+
+        private SettingsItem toolbarSwitch(String key, int label, int icon) {
+            return new SettingsItem(key, getString(label), panelIcon(icon, 22, mutedColor()), null, () -> {
+                preferences.edit().putBoolean(key, !toolbarVisible(key)).apply();
+                renderScreen();
+                render();
+            }, false, toolbarVisible(key));
         }
 
         private List<SettingsItem> appearanceRows() {
@@ -1832,20 +1945,32 @@ public final class LauncherActivity extends Activity {
 
         private List<SettingsItem> homeRows() {
             boolean redirectEnabled = homeServiceEnabled();
+            ResolveInfo home = currentHome();
             Runnable chooseHome = () -> {
+                if (homeServiceEnabled()) {
+                    open(getString(R.string.default_home_app), this::homeHelpRows);
+                    return;
+                }
                 if (!openSettingsScreen(Settings.ACTION_HOME_SETTINGS)
                         && !openSettingsScreen(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) {
                     openSystemSettings();
                 }
             };
             return Arrays.asList(
-                    item(R.string.default_home_app, R.drawable.menu_home, null,
-                            redirectEnabled ? null : chooseHome),
+                    item(R.string.default_home_app, R.drawable.menu_home,
+                            isSystemHome(home) ? getString(R.string.home_service_unneeded) : null, chooseHome),
                     item(R.string.home_service_status, R.drawable.toolbar_settings, getString(redirectEnabled
-                            ? R.string.service_enabled : R.string.service_disabled), () -> {
-                        if (!openSettingsScreen(Settings.ACTION_ACCESSIBILITY_SETTINGS)) openSystemSettings();
-                    }),
-                    item(R.string.home_route, R.drawable.menu_info, currentHomeLabel(), null));
+                            ? R.string.service_enabled : R.string.service_disabled),
+                            LauncherActivity.this::openAccessibilitySettings),
+                    item(R.string.home_route, R.drawable.menu_info, currentHomeLabel(home), null));
+        }
+
+        private List<SettingsItem> homeHelpRows() {
+            return Arrays.asList(
+                    item(R.string.home_service_disable_first, R.drawable.menu_info,
+                            isSystemHome(currentHome()) ? getString(R.string.home_service_unneeded) : null, null),
+                    item(R.string.open_accessibility_settings, R.drawable.toolbar_settings, null,
+                            LauncherActivity.this::openAccessibilitySettings));
         }
 
         private List<SettingsItem> notificationRows() {
@@ -2167,6 +2292,71 @@ public final class LauncherActivity extends Activity {
         }
     }
 
+    private Drawable favoriteTileBackground(AppCatalog.App app) {
+        Integer top = favoriteColors.get(app.id());
+        if (top == null) {
+            top = sampleFavoriteColor(appIcon(app));
+            favoriteColors.put(app.id(), top);
+        }
+        float[] hsv = new float[3];
+        Color.colorToHSV(top, hsv);
+        hsv[2] = Math.min(1f, hsv[2] + 0.055f);
+        int focusedTop = Color.HSVToColor(hsv);
+        StateListDrawable background = new StateListDrawable();
+        background.addState(new int[] {android.R.attr.state_focused},
+                favoriteGradient(focusedTop, paletteColor(0xff323045), accentColor()));
+        background.addState(new int[] {android.R.attr.state_selected},
+                favoriteGradient(focusedTop, paletteColor(0xff323045), accentColor()));
+        background.addState(new int[0], favoriteGradient(top, paletteColor(0xff1b2335),
+                paletteColor(0x5074809a)));
+        return background;
+    }
+
+    private GradientDrawable favoriteGradient(int top, int bottom, int edge) {
+        GradientDrawable gradient = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {top, bottom});
+        gradient.setCornerRadius(dp(TILE_CORNER_RADIUS_DP));
+        gradient.setStroke(dp(2), edge);
+        return gradient;
+    }
+
+    private int sampleFavoriteColor(Drawable drawable) {
+        // A small icon sample keeps startup work bounded. Ignore transparent and near-neutral pixels.
+        int size = 32;
+        Bitmap sample = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Rect bounds = new Rect(drawable.getBounds());
+        int[] pixels = new int[size * size];
+        try {
+            drawable.setBounds(0, 0, size, size);
+            drawable.draw(new Canvas(sample));
+            sample.getPixels(pixels, 0, size, 0, 0, size, size);
+        } catch (IllegalArgumentException unsupportedBitmap) {
+            return 0xff3d4d60;
+        } finally {
+            drawable.setBounds(bounds);
+            sample.recycle();
+        }
+
+        float[] weights = new float[24];
+        float[] hues = new float[24];
+        float[] hsv = new float[3];
+        for (int pixel : pixels) {
+            if (Color.alpha(pixel) < 128) continue;
+            Color.colorToHSV(pixel, hsv);
+            if (hsv[1] < 0.23f || hsv[2] < 0.18f) continue;
+            int bucket = Math.min(weights.length - 1, (int) (hsv[0] / 15f));
+            float weight = hsv[1] * hsv[2] * Color.alpha(pixel) / 255f;
+            weights[bucket] += weight;
+            hues[bucket] += hsv[0] * weight;
+        }
+        int dominant = 0;
+        for (int i = 1; i < weights.length; i++) {
+            if (weights[i] > weights[dominant]) dominant = i;
+        }
+        if (weights[dominant] < 1f) return 0xff3d4d60;
+        return Color.HSVToColor(new float[] {hues[dominant] / weights[dominant], 0.43f, 0.43f});
+    }
+
     private GradientDrawable surface(int fill, int edge, int radius) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(fill);
@@ -2279,18 +2469,29 @@ public final class LauncherActivity extends Activity {
         private static final int ROW_SCROLL_MS = 220;
         private static final int MAX_SCROLL_MS = 640;
         private final List<View> topRow;
+        private final View filter;
         private ValueAnimator selectionScroll;
         private int pendingPosition = INVALID_POSITION;
+        private View returnTile;
+        private int entryPosition = INVALID_POSITION;
 
-        CatalogGrid(List<View> topRow) {
+        CatalogGrid(List<View> topRow, View filter) {
             super(LauncherActivity.this);
             this.topRow = topRow;
+            this.filter = filter;
         }
 
         void focusFirstRowColumn(int column) {
+            focusFirstRowColumn(column, null);
+        }
+
+        void focusFirstRowColumn(int column, View origin) {
             int position = Math.min(column, getCount() - 1);
+            cancelSelectionScroll();
             requestFocus();
             setSelection(position);
+            returnTile = origin;
+            entryPosition = position;
             gridFocusId = ((AppCatalog.App) getItemAtPosition(position)).id();
         }
 
@@ -2328,14 +2529,22 @@ public final class LauncherActivity extends Activity {
 
         @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
             int position = selectionScroll == null ? getSelectedItemPosition() : pendingPosition;
-            if (keyCode == KeyEvent.KEYCODE_DPAD_UP && selectionScroll == null
-                    && position >= 0 && position < COLUMNS) {
-                return topRow.get(favoriteIndex(position, topRow.size())).requestFocus();
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP && position >= 0 && position < COLUMNS) {
+                View target = selectingFavorite ? filter : position == entryPosition && returnTile != null
+                        ? returnTile : topRow.get(favoriteIndex(position, topRow.size()));
+                cancelSelectionScroll();
+                returnTile = null;
+                entryPosition = INVALID_POSITION;
+                return target.requestFocus();
             }
             boolean vertical = keyCode == KeyEvent.KEYCODE_DPAD_UP
                     || keyCode == KeyEvent.KEYCODE_DPAD_DOWN;
             boolean horizontal = keyCode == KeyEvent.KEYCODE_DPAD_LEFT
                     || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT;
+            if (vertical || horizontal) {
+                returnTile = null;
+                entryPosition = INVALID_POSITION;
+            }
             if (getChildCount() == 0 || !animationsEnabled()
                     || (!vertical && !(horizontal && selectionScroll != null))) {
                 return super.onKeyDown(keyCode, event);
@@ -2424,7 +2633,11 @@ public final class LauncherActivity extends Activity {
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) cancelSelectionScroll();
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                cancelSelectionScroll();
+                returnTile = null;
+                entryPosition = INVALID_POSITION;
+            }
             return super.onTouchEvent(event);
         }
 

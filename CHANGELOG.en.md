@@ -2,6 +2,15 @@
 
 [Русский](CHANGELOG.md) · **English**
 
+## 0.4.2
+
+- Added soft gradients to favorite tiles on the home screen, with a color derived from each app icon.
+- Fixed focus restoration when pressing Down from the catalog's favorites row and immediately pressing Up.
+- During app selection, pinned tiles stay visible while navigation is limited to apps available to pin and the filter.
+- Added guidance in Home screen settings for choosing a home app while the Sakura TV service is enabled, with a shortcut to Android Accessibility settings. If Android already uses Sakura TV as its home app, the settings explain that the service is unnecessary.
+- Added Toolbar settings with independent switches for network status, notifications, and VPN status. Choices are saved across restarts.
+- Added an active VPN indicator. The shield automatically disappears when VPN disconnects, including when its app is force-stopped, while retaining the current focus.
+
 ## 0.4.1
 
 - Added a large plus tile on the home screen and in the catalog. The favorites row is centered, the plus tile moves right as apps are pinned, and disappears when all five slots are filled.
